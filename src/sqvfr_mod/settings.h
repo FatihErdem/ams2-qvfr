@@ -49,6 +49,7 @@ struct Rendering {
     bool liveTrackFix = true;    // live_track_fix
     bool taaViews = true;        // taa_views
     bool taaMotionFix = true;    // taa_motion_fix
+    bool gpuSpans = false;       // gpu_spans: D3D11 GPU timestamps and per-span breakdown in the stats log
 
     bool operator==(const Rendering&) const = default;
 };
@@ -56,7 +57,8 @@ struct Rendering {
 // The keys, the card's first.
 constexpr const char* kRenderingKeys[] = {"mvr",          "mvr_instancing",    "focus_cull",
                                           "sun_effects",  "bonnet_from_outer", "bonnet_one_image",
-                                          "live_track_fix", "taa_views",       "taa_motion_fix"};
+                                          "live_track_fix", "taa_views",       "taa_motion_fix",
+                                          "gpu_spans"};
 constexpr size_t kRenderingCardKeys = 1;
 
 // `get` as for ReadUpscaling; a value other than "1" or "0" reads as the default.
