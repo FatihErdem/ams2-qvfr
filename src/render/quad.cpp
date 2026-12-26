@@ -477,6 +477,15 @@ std::atomic<bool> g_fixWatch{false};
 ID3D11Texture2D* g_fixTex = nullptr;  // referenced, under g_fixM: outer L's linear depth this frame
 UINT g_fixSlice = 0;
 int g_fixBindLogs = 0;                // outer L's binds described in the log (the first watched frames)
+// FixationFilter smooths the distance with wall-clock dt (clamped at 0.1 s), so reading every 4th frame (~22.5 Hz
+// at 90 Hz) when gaze is steady, or immediately on a > ~1 deg gaze move, cuts 75% of the per-frame depth reads.
+constexpr uint64_t kFixIntervalFrames = 4;
+constexpr float kFixAimMoveTan = 0.018f;  // ~1.0 deg
+uint64_t g_fixLastFrame = 0;
+bool g_fixHasLast = false;
+float g_fixLastAim[2] = {};
+bool g_fixLastAimValid = false;
+bool g_fixWantedThisFrame = false;
 uint32_t g_fixBeginTid = 0;
 uint32_t g_fixMinW = 0, g_fixMinH = 0;  // outer's view: smaller G-buffers (the mirror's camera) are not the eye's
 
@@ -2473,6 +2482,15 @@ struct FixationRequest {
     bool aimed = false;
 };
 
+bool FixationWantedLocked() {
+    if (!g_fixHasLast || g_frameNo - g_fixLastFrame >= kFixIntervalFrames) return true;
+    std::lock_guard lock(g_fixM);
+    if (g_fixAimValid != g_fixLastAimValid) return true;
+    return g_fixAimValid &&
+           (std::fabs(g_fixAim[0] - g_fixLastAim[0]) > kFixAimMoveTan ||
+            std::fabs(g_fixAim[1] - g_fixLastAim[1]) > kFixAimMoveTan);
+}
+
 void FixationPrepareLocked(FixationRequest& f) {
     g_fixWatch = false;
     ID3D11Texture2D* tex = nullptr;
@@ -2497,6 +2515,13 @@ void FixationPrepareLocked(FixationRequest& f) {
         f.tanX = g_fixAimValid ? g_fixAim[0] : 0.5 * (e.fl + e.fr);
         f.tanY = g_fixAimValid ? g_fixAim[1] : 0.5 * (e.fb + e.ft);
         f.req.farM = g_fixFar;
+    }
+    if (tex) {
+        g_fixHasLast = true;
+        g_fixLastFrame = g_frameNo;
+        g_fixLastAimValid = f.aimed;
+        g_fixLastAim[0] = (float)f.tanX;
+        g_fixLastAim[1] = (float)f.tanY;
     }
     // Outer L covers the eye's frustum: l .. r left to right, b (upper) .. t (lower) top to bottom.
     const double u = e.r != e.l ? (f.tanX - e.l) / (e.r - e.l) : 0.5;
@@ -2587,16 +2612,19 @@ void* __fastcall D_BeginExec(void* task, void* b, void* c, void* d) {
         const unsigned before = (1u << g) - 1;
         if ((g_ended & before) != before) return;
         if (g < FocusL) MvrWindowLocked(g);
-        if (g == OuterL && g_fixSink.load(std::memory_order_relaxed)) {
-            {
-                std::lock_guard fixLock(g_fixM);
-                if (g_fixTex) g_fixTex->Release();
-                g_fixTex = nullptr;
+        if (g == OuterL) {
+            g_fixWantedThisFrame = g_fixSink.load(std::memory_order_relaxed) && FixationWantedLocked();
+            if (g_fixWantedThisFrame) {
+                {
+                    std::lock_guard fixLock(g_fixM);
+                    if (g_fixTex) g_fixTex->Release();
+                    g_fixTex = nullptr;
+                }
+                g_fixBeginTid = GetCurrentThreadId();
+                g_fixMinW = g_focus.outerW;
+                g_fixMinH = g_focus.outerH;
+                g_fixWatch = true;
             }
-            g_fixBeginTid = GetCurrentThreadId();
-            g_fixMinW = g_focus.outerW;
-            g_fixMinH = g_focus.outerH;
-            g_fixWatch = true;
         }
         if (g < FocusL) {
             clones::BeginGroup(gpu::Context(), clones::Outer);
@@ -2660,7 +2688,10 @@ void* __fastcall D_EndExec(void* task, void* b, void* c, void* d) {
         g_ended |= 1u << g;
         gpu::End((gpu::Phase)g);
         run.out = res;
-        if (g == OuterL && g_fixSink.load(std::memory_order_relaxed)) FixationPrepareLocked(fix);
+        if (g == OuterL) {
+            if (g_fixWantedThisFrame && g_fixSink.load(std::memory_order_relaxed)) FixationPrepareLocked(fix);
+            g_fixWantedThisFrame = false;
+        }
         if (!res) return;
         if (g == OuterL && g_watchCtx && !g_eyeSeen.load(std::memory_order_relaxed) && g_focus.on) {
             uint32_t w = 0, h = 0;
@@ -4104,7 +4135,13 @@ void LogStats(bool totals) {
     });
 }
 
-void SetFixationSink(FixationSink sink) { g_fixSink.store(sink, std::memory_order_relaxed); }
+void SetFixationSink(FixationSink sink) {
+    g_fixSink.store(sink, std::memory_order_relaxed);
+    std::lock_guard lock(g_m);
+    g_fixHasLast = false;
+    g_fixLastFrame = 0;
+    g_fixWantedThisFrame = false;
+}
 
 void SetFixationAim(bool valid, float tanX, float tanY) {
     std::lock_guard lock(g_fixM);

@@ -28,6 +28,7 @@ static_assert(sizeof(Params) == 48, "FixParams in shaders/fixation_depth.hlsl");
 struct SrvEntry {
     ID3D11Texture2D* tex = nullptr;
     ID3D11ShaderResourceView* srv = nullptr;
+    D3D11_TEXTURE2D_DESC desc{};
 };
 constexpr int kSrvs = 4;
 
@@ -88,9 +89,14 @@ bool EnsureLocked(ID3D11Device* dev) {
     return ok;
 }
 
-ID3D11ShaderResourceView* SrvLocked(ID3D11Device* dev, ID3D11Texture2D* tex, const D3D11_TEXTURE2D_DESC& d) {
+const SrvEntry* FindSrvLocked(ID3D11Texture2D* tex) {
     for (const SrvEntry& e : g_srv)
-        if (e.tex == tex) return e.srv;
+        if (e.tex == tex) return &e;
+    return nullptr;
+}
+
+ID3D11ShaderResourceView* SrvLocked(ID3D11Device* dev, ID3D11Texture2D* tex, const D3D11_TEXTURE2D_DESC& d) {
+    if (const SrvEntry* hit = FindSrvLocked(tex)) return hit->srv;
     D3D11_SHADER_RESOURCE_VIEW_DESC sd{};
     sd.Format = DXGI_FORMAT_R32_FLOAT;
     sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
@@ -105,6 +111,7 @@ ID3D11ShaderResourceView* SrvLocked(ID3D11Device* dev, ID3D11Texture2D* tex, con
     e.tex = tex;
     e.tex->AddRef();
     e.srv = srv;
+    e.desc = d;
     return srv;
 }
 
@@ -112,26 +119,39 @@ ID3D11ShaderResourceView* SrvLocked(ID3D11Device* dev, ID3D11Texture2D* tex, con
 
 ID3D11Texture2D* Make(ID3D11DeviceContext* c, const Request& r, const char** why) {
     const char* no = nullptr;
-    D3D11_TEXTURE2D_DESC d{};
     if (!c || !r.linear) no = "no depth texture";
-    if (!no) {
-        r.linear->GetDesc(&d);
-        if (d.Format != DXGI_FORMAT_R32_FLOAT && d.Format != DXGI_FORMAT_R32_TYPELESS) no = "the depth is not R32";
-        else if (d.SampleDesc.Count != 1) no = "the depth is multisampled";
-        else if (!(d.BindFlags & D3D11_BIND_SHADER_RESOURCE)) no = "the depth has no shader view";
-        else if (r.slice >= d.ArraySize) no = "no such slice";
-        else if (!r.viewW || !r.viewH || r.viewX + r.viewW > d.Width || r.viewY + r.viewH > d.Height)
-            no = "the view is not inside the depth texture";
-        else if (!(r.farM > 0)) no = "no far plane";
-    }
+    else if (!(r.farM > 0)) no = "no far plane";
     ID3D11Texture2D* out = nullptr;
     if (!no) {
         std::lock_guard lock(g_m);
         ID3D11Device* dev = nullptr;
         c->GetDevice(&dev);
         ID3D11ShaderResourceView* srv = nullptr;
-        if (!dev || !EnsureLocked(dev)) no = "the pass's objects could not be made";
-        else if (!(srv = SrvLocked(dev, r.linear, d))) no = "no shader view of the depth";
+        if (!dev || !EnsureLocked(dev)) {
+            no = "the pass's objects could not be made";
+        } else {
+            D3D11_TEXTURE2D_DESC d{};
+            const SrvEntry* cached = FindSrvLocked(r.linear);
+            if (cached) {
+                d = cached->desc;
+                srv = cached->srv;
+            } else {
+                r.linear->GetDesc(&d);
+                if (d.Format != DXGI_FORMAT_R32_FLOAT && d.Format != DXGI_FORMAT_R32_TYPELESS)
+                    no = "the depth is not R32";
+                else if (d.SampleDesc.Count != 1)
+                    no = "the depth is multisampled";
+                else if (!(d.BindFlags & D3D11_BIND_SHADER_RESOURCE))
+                    no = "the depth has no shader view";
+            }
+            if (!no) {
+                if (r.slice >= d.ArraySize) no = "no such slice";
+                else if (!r.viewW || !r.viewH || r.viewX + r.viewW > d.Width || r.viewY + r.viewH > d.Height)
+                    no = "the view is not inside the depth texture";
+                else if (!srv && !(srv = SrvLocked(dev, r.linear, d)))
+                    no = "no shader view of the depth";
+            }
+        }
         if (dev) dev->Release();
         if (!no) {
             const int32_t x1 = (int32_t)(r.viewX + r.viewW) - 1, y1 = (int32_t)(r.viewY + r.viewH) - 1;
