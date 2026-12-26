@@ -246,11 +246,13 @@ void Fix(ID3D11DeviceContext* c) {
     clones::SrGroup g;
     if (!clones::SrGroupNow(g) || !g.post || !g.rw || !g.ow) return;
     ID3D11Device* dev = nullptr;
-    c->GetDevice(&dev);
-    if (!dev) return;
-    if (!EnsureShader(dev)) {
-        dev->Release();
-        return;
+    if (!g_cs || !g_pairsCb) {
+        c->GetDevice(&dev);
+        if (!dev) return;
+        if (!EnsureShader(dev)) {
+            dev->Release();
+            return;
+        }
     }
     // Blocks stay for the frame: the views with the same sizes (both eyes) share them.
     const Sizes sizes{g.rw, g.rh, g.ow, g.oh};
@@ -290,8 +292,9 @@ void Fix(ID3D11DeviceContext* c) {
                             start = off - std::min({kBlockBack, bytes - len, off});
                             bytes = std::min(bytes, d.ByteWidth - start) & ~15u;
                         }
+                        if (!dev) c->GetDevice(&dev);
                         Fixed made;
-                        if (MakeFixed(dev, bytes, made)) {
+                        if (dev && MakeFixed(dev, bytes, made)) {
                             RunFix(c, b, start, made);
                             f = &g_cache.emplace(BlockKey{sizes, b, start}, made).first->second;
                             if (share && std::find(g_sources.begin(), g_sources.end(), b) == g_sources.end())
@@ -317,7 +320,7 @@ void Fix(ID3D11DeviceContext* c) {
         }
     }
     if (any) ++g_draws;
-    dev->Release();
+    if (dev) dev->Release();
 }
 
 void STDMETHODCALLTYPE D_Draw(ID3D11DeviceContext* c, UINT n, UINT start) {

@@ -566,6 +566,7 @@ constexpr UINT kPrevProjOffset = 816;
 
 struct Fix {
     ID3D11Device* dev = nullptr;  // not referenced (compared only)
+    ID3D11DeviceContext* ctx = nullptr;  // valid while c1 holds a reference to the same context
     ID3D11DeviceContext1* c1 = nullptr;
     ID3D11Buffer* cb = nullptr;
     ID3D11Buffer* scratch = nullptr;  // plain buffer for the copy and the partial update
@@ -604,6 +605,7 @@ void DropFix() {
 }
 
 bool EnsureFix(ID3D11DeviceContext* c) {
+    if (g_fx.c1 && c == g_fx.ctx) return true;
     ID3D11Device* dev = nullptr;
     c->GetDevice(&dev);
     if (!dev) return false;
@@ -635,6 +637,7 @@ bool EnsureFix(ID3D11DeviceContext* c) {
         g_fx.failed = true;
         return false;
     }
+    g_fx.ctx = c;
     return true;
 }
 
@@ -748,10 +751,14 @@ void FixDraw(ID3D11DeviceContext* c) {
     UINT first = 0, num = 0;
     g_fx.c1->PSGetConstantBuffers1(0, 1, &eb, &first, &num);
     if (!eb) return;
+    if (eb == g_fx.cb) {
+        eb->Release();
+        return;
+    }
     D3D11_BUFFER_DESC bd{};
     eb->GetDesc(&bd);
     const UINT start = first * 16;
-    if (eb == g_fx.cb || start + 32 > bd.ByteWidth) {
+    if (start + 32 > bd.ByteWidth) {
         eb->Release();
         return;
     }
@@ -813,10 +820,14 @@ void FixObjectVelocity(ID3D11DeviceContext* c) {
     UINT first = 0, num = 0;
     g_fx.c1->VSGetConstantBuffers1(12, 1, &eb, &first, &num);
     if (!eb) return;
+    if (eb == g_fx.cb12) {
+        eb->Release();
+        return;
+    }
     D3D11_BUFFER_DESC bd{};
     eb->GetDesc(&bd);
     const UINT start = first * 16;
-    if (eb == g_fx.cb12 || start + kCommon2Size > bd.ByteWidth) {
+    if (start + kCommon2Size > bd.ByteWidth) {
         eb->Release();
         return;
     }

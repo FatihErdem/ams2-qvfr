@@ -66,15 +66,21 @@ std::mutex g_m;
 std::vector<std::pair<std::string, uint64_t>> g_reasons;
 std::shared_mutex g_sm;
 std::unordered_map<void*, Info> g_shaders;
-// O1: InfoOfRt's direct-mapped memo (render thread only); every new shader starts a new generation.
+// O1: InfoOfRt's 2-way set-associative memo + 1-entry last-PS cache (render thread only); every new shader starts a new
+// generation.
 std::atomic<uint32_t> g_gen{1};
 struct Memo {
     void* ps = nullptr;
     uint32_t gen = 0;
     Info info;
 };
-constexpr size_t kMemo = 2048;
-Memo g_memo[kMemo];
+struct MemoSet {
+    Memo way[2];
+    uint8_t next = 0;
+};
+constexpr size_t kMemoSets = 4096;  // 8192 entries total (2-way)
+MemoSet g_memo[kMemoSets];
+Memo g_lastMemo;
 
 void Fail(const char* where, unsigned long code) {
     g_on = false;
@@ -429,13 +435,23 @@ Info InfoOf(ID3D11PixelShader* ps) {
 
 Info InfoOfRt(ID3D11PixelShader* ps) {
     if (!ps) return Info{};
-    Memo& m = g_memo[((uintptr_t)ps >> 4) & (kMemo - 1)];
     const uint32_t gen = g_gen.load(std::memory_order_acquire);  // before the lookup: a shader made meanwhile misses next
-    if (m.ps == ps && m.gen == gen) return m.info;
+    if (g_lastMemo.ps == ps && g_lastMemo.gen == gen) return g_lastMemo.info;
+    const size_t idx = (size_t)(((uint64_t)(uintptr_t)ps * 0x9E3779B97F4A7C15ULL) >> 52) & (kMemoSets - 1);
+    MemoSet& set = g_memo[idx];
+    for (Memo& m : set.way) {
+        if (m.ps == ps && m.gen == gen) {
+            g_lastMemo = m;
+            return m.info;
+        }
+    }
     const Info info = InfoOf(ps);
-    m.ps = ps;
-    m.gen = gen;
-    m.info = info;
+    Memo& dst = set.way[set.next];
+    set.next ^= 1;
+    dst.ps = ps;
+    dst.gen = gen;
+    dst.info = info;
+    g_lastMemo = dst;
     return info;
 }
 
