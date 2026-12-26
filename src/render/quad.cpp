@@ -477,11 +477,11 @@ std::atomic<bool> g_fixWatch{false};
 ID3D11Texture2D* g_fixTex = nullptr;  // referenced, under g_fixM: outer L's linear depth this frame
 UINT g_fixSlice = 0;
 int g_fixBindLogs = 0;                // outer L's binds described in the log (the first watched frames)
-// FixationFilter smooths the distance with wall-clock dt (clamped at 0.1 s), so reading every 4th frame (~22.5 Hz
-// at 90 Hz) when gaze is steady, or immediately on a > ~1 deg gaze move, cuts 75% of the per-frame depth reads.
-constexpr uint64_t kFixIntervalFrames = 4;
+// FixationFilter smooths the distance with wall-clock dt (clamped at 0.1 s), so reading at most every 40 ms (~25 Hz)
+// when gaze is steady, or immediately on a > ~1 deg gaze move, adapts to any headset refresh rate and 2x frame gen.
+constexpr double kFixIntervalMs = 40.0;
 constexpr float kFixAimMoveTan = 0.018f;  // ~1.0 deg
-uint64_t g_fixLastFrame = 0;
+double g_fixLastMs = 0.0;
 bool g_fixHasLast = false;
 float g_fixLastAim[2] = {};
 bool g_fixLastAimValid = false;
@@ -2483,7 +2483,7 @@ struct FixationRequest {
 };
 
 bool FixationWantedLocked() {
-    if (!g_fixHasLast || g_frameNo - g_fixLastFrame >= kFixIntervalFrames) return true;
+    if (!g_fixHasLast || NowMs() - g_fixLastMs >= kFixIntervalMs) return true;
     std::lock_guard lock(g_fixM);
     if (g_fixAimValid != g_fixLastAimValid) return true;
     return g_fixAimValid &&
@@ -2518,7 +2518,7 @@ void FixationPrepareLocked(FixationRequest& f) {
     }
     if (tex) {
         g_fixHasLast = true;
-        g_fixLastFrame = g_frameNo;
+        g_fixLastMs = NowMs();
         g_fixLastAimValid = f.aimed;
         g_fixLastAim[0] = (float)f.tanX;
         g_fixLastAim[1] = (float)f.tanY;
@@ -4139,7 +4139,7 @@ void SetFixationSink(FixationSink sink) {
     g_fixSink.store(sink, std::memory_order_relaxed);
     std::lock_guard lock(g_m);
     g_fixHasLast = false;
-    g_fixLastFrame = 0;
+    g_fixLastMs = 0.0;
     g_fixWantedThisFrame = false;
 }
 
