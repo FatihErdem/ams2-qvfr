@@ -28,6 +28,7 @@
 #include "modern_vr.h"
 #include "panel_input.h"
 #include "perf_wine.h"
+#include "quad.h"
 #include "xr_layer.h"
 
 namespace qvfr::perf {
@@ -63,8 +64,19 @@ struct Totals {
 };
 double g_dlssMs = 0;
 uint64_t g_dlssFrames = 0;
-Totals g_base;  // the second's start
-Totals g_open;  // the overlay's opening
+// Cumulative race-only totals for Avg FPS and Dropped (menus and loading screens excluded).
+struct RaceTotals {
+    uint64_t intervals = 0;
+    double intervalMs = 0;
+    uint64_t xrRefreshes = 0, xrRepeated = 0;
+    uint64_t cumDropped = 0;
+    bool cumValid = false;
+};
+constexpr int kRaceSettleSec = 3;  // skip the first 3 s after entering a race (track/shader load-in stalls)
+Totals g_base;       // the second's start
+RaceTotals g_race;   // accumulated across clean settled in-race 1 s windows
+bool g_windowRace = false;
+int g_raceStreak = 0;
 bool g_on = false;
 uint32_t g_adapterGen = 0;
 
@@ -88,7 +100,7 @@ Totals Take(double now) {
     return t;
 }
 
-Snapshot Measure(const Totals& a, const Totals& b, const Totals& open) {
+Snapshot Measure(const Totals& a, const Totals& b, const RaceTotals& race) {
     Snapshot v;
     v.measuring = false;
     const double period = xrlayer::DisplayPeriodMs();
@@ -100,18 +112,18 @@ Snapshot Measure(const Totals& a, const Totals& b, const Totals& open) {
     }
     if (v.framesPerGameFrame > 1 && b.fgShown > a.fgShown && b.fgGame > a.fgGame && v.fps > 0)
         v.shownFps = v.fps * (double)(b.fgShown - a.fgShown) / (double)(b.fgGame - a.fgGame);
-    if (const double ms = b.frames.intervalMs - open.frames.intervalMs; ms > 0)
-        v.avgFps = 1000.0 * (double)(b.frames.intervals - open.frames.intervals) / ms;
+    if (race.intervalMs > 0)
+        v.avgFps = 1000.0 * (double)race.intervals / race.intervalMs;
     if (const uint64_t n = b.frames.cpuFrames - a.frames.cpuFrames)
         v.cpuMs = (b.frames.cpuMs - a.frames.cpuMs) / (double)n;
     v.gpuTimingOff = !gpu::Enabled();
     if (const uint64_t n = b.frames.gpuFrames - a.frames.gpuFrames; n && !v.gpuTimingOff)
         v.gpuMs = (b.frames.gpuMs - a.frames.gpuMs) / (double)n;
-    // Our OpenXR layer's display times, otherwise SteamVR's counter.
-    if (b.xrRefreshes > open.xrRefreshes)
-        v.dropped = (int64_t)(b.xrRepeated - open.xrRepeated);
-    else if (open.cumOk && b.cumOk)
-        v.dropped = (int64_t)(b.cum.droppedFrames - open.cum.droppedFrames);
+    // Our OpenXR layer's display times, otherwise SteamVR's counter (in-race windows only).
+    if (race.xrRefreshes > 0)
+        v.dropped = (int64_t)race.xrRepeated;
+    else if (race.cumValid)
+        v.dropped = (int64_t)race.cumDropped;
     if (const uint64_t n = b.dlssFrames - a.dlssFrames) v.dlssMs = (b.dlssMs - a.dlssMs) / (double)n;
     const NrCost nc = MeasureNr(a.nr, b.nr);
     v.fsr = dlaa::GetUpscalerSwitch() == 1;
@@ -427,10 +439,14 @@ void Tick() {
         return;
     }
     const double now = NowMs();
+    const bool inRace = !quad::Engaged() || quad::InRace();
     NoteAdapter();
     if (!g_on) {
         g_on = true;
-        g_base = g_open = Take(now);
+        g_base = Take(now);
+        g_race = RaceTotals{};
+        g_windowRace = inRace;
+        g_raceStreak = 0;
         {
             std::lock_guard lock(g_m);
             g_second = Snapshot{};
@@ -438,9 +454,24 @@ void Tick() {
         StartWorker();
         return;
     }
+    if (!inRace) g_windowRace = false;
     if (now - g_base.at < 1000) return;
     const Totals cur = Take(now);
-    Snapshot v = Measure(g_base, cur, g_open);
+    if (!g_windowRace) {
+        g_raceStreak = 0;
+    } else if (++g_raceStreak > kRaceSettleSec) {
+        g_race.intervals += cur.frames.intervals - g_base.frames.intervals;
+        g_race.intervalMs += cur.frames.intervalMs - g_base.frames.intervalMs;
+        if (cur.xrRefreshes > g_base.xrRefreshes) {
+            g_race.xrRefreshes += cur.xrRefreshes - g_base.xrRefreshes;
+            g_race.xrRepeated += cur.xrRepeated - g_base.xrRepeated;
+        } else if (g_base.cumOk && cur.cumOk && cur.cum.droppedFrames >= g_base.cum.droppedFrames) {
+            g_race.cumValid = true;
+            g_race.cumDropped += cur.cum.droppedFrames - g_base.cum.droppedFrames;
+        }
+    }
+    g_windowRace = inRace;
+    Snapshot v = Measure(g_base, cur, g_race);
     g_base = cur;
     std::lock_guard lock(g_m);
     g_second = std::move(v);
