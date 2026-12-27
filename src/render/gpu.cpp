@@ -227,10 +227,26 @@ bool OnDevice(void* d3d11Device) {
 const char* PhaseName(int p) { return p >= 0 && p < kPhases ? kPhaseNames[p] : "?"; }
 const char* SpanName(int s) { return s >= 0 && s < kSpans ? kSpanNames[s] : "?"; }
 
-bool Enabled() { return Cfg().GpuTimes() && g_ctx.load() != nullptr; }
-
+std::atomic<int> g_mode{(int)Mode::Full};
+void SetMode(Mode mode) { g_mode.store((int)mode, std::memory_order_relaxed); }
+bool Enabled() {
+    return Cfg().GpuTimes() && g_mode.load(std::memory_order_relaxed) != (int)Mode::Off && g_ctx.load() != nullptr;
+}
 void FrameStart(uint64_t no) {
     if (!Cfg().GpuTimes()) return;
+    if (g_mode.load(std::memory_order_relaxed) == (int)Mode::Off) {
+        if (g_cur < 0) return;
+        Guarded("gpu::FrameStart (close)", [&] {
+            std::lock_guard lock(g_m);
+            ID3D11DeviceContext* ctx = g_ctx.load();
+            if (ctx && g_cur >= 0 && g_slot[g_cur].state == Slot::Open) {
+                ctx->End(g_slot[g_cur].disjoint);
+                g_slot[g_cur].state = Slot::Pending;
+                g_cur = -1;
+            }
+        });
+        return;
+    }
     Guarded("gpu::FrameStart", [&] {
         std::lock_guard lock(g_m);
         ID3D11DeviceContext* ctx = g_ctx.load();
@@ -263,7 +279,7 @@ void FrameStart(uint64_t no) {
 }
 
 void FrameEnd() {
-    if (!Cfg().GpuTimes()) return;
+    if (!Cfg().GpuTimes() || g_mode.load(std::memory_order_relaxed) == (int)Mode::Off) return;
     Guarded("gpu::FrameEnd", [&] {
         std::lock_guard lock(g_m);
         MarkLocked(kFrameEnd);
@@ -271,7 +287,7 @@ void FrameEnd() {
 }
 
 void Begin(Phase p) {
-    if (!Cfg().GpuTimes()) return;
+    if (!Cfg().GpuTimes() || g_mode.load(std::memory_order_relaxed) != (int)Mode::Full) return;
     Guarded("gpu::Begin", [&] {
         std::lock_guard lock(g_m);
         MarkLocked(2 + 2 * p);
@@ -279,7 +295,7 @@ void Begin(Phase p) {
 }
 
 void End(Phase p) {
-    if (!Cfg().GpuTimes()) return;
+    if (!Cfg().GpuTimes() || g_mode.load(std::memory_order_relaxed) != (int)Mode::Full) return;
     Guarded("gpu::End", [&] {
         std::lock_guard lock(g_m);
         MarkLocked(3 + 2 * p);
@@ -287,7 +303,9 @@ void End(Phase p) {
 }
 
 void SpanBegin(Span s) {
-    if (!Cfg().GpuTimes() || s < 0 || s >= kSpans) return;
+    const int m = g_mode.load(std::memory_order_relaxed);
+    if (!Cfg().GpuTimes() || m == (int)Mode::Off || s < 0 || s >= kSpans) return;
+    if (m == (int)Mode::Light && (s < DlssOuterL || s > DlssFocusR)) return;
     Guarded("gpu::SpanBegin", [&] {
         std::lock_guard lock(g_m);
         MarkLocked(kSpanBase + 2 * s);
@@ -295,7 +313,9 @@ void SpanBegin(Span s) {
 }
 
 void SpanEnd(Span s) {
-    if (!Cfg().GpuTimes() || s < 0 || s >= kSpans) return;
+    const int m = g_mode.load(std::memory_order_relaxed);
+    if (!Cfg().GpuTimes() || m == (int)Mode::Off || s < 0 || s >= kSpans) return;
+    if (m == (int)Mode::Light && (s < DlssOuterL || s > DlssFocusR)) return;
     Guarded("gpu::SpanEnd", [&] {
         std::lock_guard lock(g_m);
         MarkLocked(kSpanBase + 1 + 2 * s);
