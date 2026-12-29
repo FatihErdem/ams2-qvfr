@@ -159,8 +159,9 @@ bool OuterSlice(ID3D11Resource* res, uint32_t* w = nullptr, uint32_t* h = nullpt
 // Render thread: the slice of `original`'s array that focus's work of `eye` uses as its clone (1 focus L, 2 focus R
 // with its twin, 1 for focus R before its twin is made), 0 when the focus clone is a texture of its own (or none).
 // w, h: focus's size of the slice clone (when not null and the result is not 0). B20 K5b: with DLSS SR running (the
-// focus scene clone as WantTwin picks it) the slice of the focus scene clone's array (WantSceneSlices).
-int FocusSlice(ID3D11Resource* original, int eye, uint32_t* w = nullptr, uint32_t* h = nullptr);
+// focus scene clone as WantTwin picks it) the slice of the focus scene clone's array (WantSceneSlices); view: of the clone
+// at focus's view size, CloneOf(original, Focus), also then.
+int FocusSlice(ID3D11Resource* original, int eye, uint32_t* w = nullptr, uint32_t* h = nullptr, bool view = false);
 // Any thread: changes whenever the clones are dropped (views kept on old clones would keep them alive).
 uint32_t Generation();
 // The engine device's size constants (device from the factory hook): the render target size of command contexts
@@ -200,10 +201,14 @@ bool GetMsDims();
 
 std::string Describe();      // one part of the summary line
 void LogStats(bool totals);  // a stats line, with the session totals at the end
-// O1 ([debug] clones_map_cache, live): binds whose views all mapped to themselves since the latest change of the maps
-// skip the lock (a cache on the render thread).
-void SetMapCache(bool on);
-bool GetMapCache();
+// [debug] clones_map_cache (live): binds whose views all map to themselves skip the lock. 0: no cache; 1: a cache whose
+// entries last until the maps or the state change (every group begin and end); 2: per view the states it maps to
+// itself in, until the maps' contents change (a view made at an address drops its entry); 3: as 2, each hit also mapped
+// through the lock and compared (mismatches logged).
+void SetMapCache(int mode);
+int GetMapCache();
+uint64_t MapMismatches();  // mode 3's mismatches, so far
+uint64_t MapChecked();     // mode 3's hits checked through the lock, so far
 // Focus's live track map (the targets only a focus group's CLiveTrackRender writes) in clones at the game's size, not
 // focus's: the map is read by screen UV. A change makes the clones again at the next frame start.
 void SetLiveTrackFull(bool on);
@@ -224,6 +229,9 @@ uint64_t PsViewReads();  // PsView calls that read the slot back, so far
 // qvfr_proxy_smoke --clones: the map cache's binds without and with the lock so far; true while a group watches
 // (learning or proof: no cache).
 bool TestMapCache(uint64_t& hits, uint64_t& locked);
+// qvfr_proxy_smoke --clones: a view made at v as the device hooks see it; the views they saw made so far.
+void TestViewMade(void* v);
+uint64_t TestViewsMade();
 void Shutdown();             // VR_Shutdown: originals back, clones released, lists cleared (hooks stay)
 
 // qvfr_proxy_smoke --clones: fake engine objects without the engine hooks.
