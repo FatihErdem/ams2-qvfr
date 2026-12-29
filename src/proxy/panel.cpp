@@ -1391,6 +1391,7 @@ void OnSubmit(vr::EVREye eye) {
     Protect("frame", [] { Tick(); });
 }
 
+bool IsOpen() { return g.open; }
 void Shutdown() {
     panelinput::SetOpen(false);
     Protect("shutdown", [] {

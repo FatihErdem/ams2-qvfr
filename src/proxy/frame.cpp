@@ -2,6 +2,7 @@
 
 #include "frame.h"
 #include "fps_hud.h"
+#include "panel.h"
 
 #include <d3d11.h>
 #include <dxgi.h>
@@ -1125,6 +1126,9 @@ void OnWaitGetPosesEnd(vr::IVRCompositor* real, vr::TrackedDevicePose_t* render,
         ++g_statsFrames;
         g_cur.no = g_proxyFrames;
         g_cur.wgpExit = NowMs();
+        const bool fullGpu = g_bench != Bench::Idle || Cfg().csvAlways;
+        const bool lightGpu = hud::Shown().enabled || panel::IsOpen() || Cfg().framegenMode == FramegenMode::Auto;
+        gpu::SetMode(fullGpu ? gpu::Mode::Full : lightGpu ? gpu::Mode::Light : gpu::Mode::Off);
         gpu::FrameStart(g_proxyFrames);
         g_cur.wgpBlockMs = (float)blockMs;
         if (!g_trackingSpaceKnown) {
