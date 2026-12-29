@@ -49,7 +49,7 @@ struct Rendering {
     bool liveTrackFix = true;    // live_track_fix
     bool taaViews = true;        // taa_views
     bool taaMotionFix = true;    // taa_motion_fix
-    bool gpuSpans = false;       // gpu_spans: D3D11 GPU timestamps and per-span breakdown in the stats log
+    bool gpuSpans = false;       // gpu_spans: GPU times of every view and pass in the log, not only the frame's
 
     bool operator==(const Rendering&) const = default;
 };

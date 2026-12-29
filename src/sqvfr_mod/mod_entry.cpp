@@ -39,6 +39,7 @@
 #include "framegen_inputs.h"
 #include "framegen_source.h"
 #include "gpu.h"
+#include "gpu_times.h"
 #include "image_check.h"
 #include "mod.hpp"
 #include "quad.h"
@@ -209,7 +210,7 @@ public:
         c.taaViews = r.taaViews;
         c.taaMotionFix = r.taaMotionFix;
         gpuSpans_ = r.gpuSpans;
-        c.gpuTiming = gpuSpans_;
+        qvfr::gpu::SetMode(gpuSpans_ ? qvfr::gpu::Mode::Full : qvfr::gpu::Mode::Light);
         if (const std::string changed = sqvfr_mod::RenderingChanged(r); !changed.empty()) {
             const std::string line = "ams2-qvfr: settings other than the defaults: " + changed;
             Info(line.c_str());
@@ -471,48 +472,25 @@ public:
     void qvfr_frame_end() override {
         if (!started_) return;
         Note("qvfr_frame_end");
+        // The frame's GPU time ends here: qvfr::render::EndFrame comes only with the next frame's first xrLocateViews,
+        // after the wait for it.
+        qvfr::gpu::FrameEnd();
         if (qvfr::quad::Faulted() && !offReported_) {
             offReported_ = true;
             sqvfr::qvfr_off(host_, SQVFR_QVFR_OFF_RENDERING, "quad views stopped after a fault in the render library");
             status_.Set(sqvfr_mod::kStateKey, sqvfr_mod::StateStopped(sqvfr_mod::ClockNow()));
         }
-        if (gpuSpans_) {
-            qvfr::gpu::Result r[16];
-            int n;
-            while ((n = qvfr::gpu::Take(r, 16)) > 0)
-                for (int i = 0; i < n; ++i) {
-                    if (r[i].frameMs >= 0) {
-                        gpuFrameMs_ += r[i].frameMs;
-                        ++gpuFrames_;
-                    }
-                    for (int p = 0; p < qvfr::gpu::kPhases; ++p)
-                        if (r[i].phaseMs[p] >= 0) {
-                            gpuMs_[p] += r[i].phaseMs[p];
-                            ++gpuN_[p];
-                        }
-                    for (int s = 0; s < qvfr::gpu::kSpans; ++s)
-                        if (r[i].spanMs[s] >= 0) {
-                            gpuSpanMs_[s] += r[i].spanMs[s];
-                            ++gpuSpanN_[s];
-                        }
-                }
-        }
+        qvfr::gpu::Result r[16];
+        int n;
+        while ((n = qvfr::gpu::Take(r, 16)) > 0)
+            for (int i = 0; i < n; ++i) gpuTimes_.Add(r[i]);
         const double now = qvfr::NowMs();
         if (!statsT0_) statsT0_ = now;
         const int interval = qvfr::Cfg().statsIntervalS;
         if (interval <= 0 || now - statsT0_ < interval * 1000.0) return;
         qvfr::quad::LogStats(false);
         qvfr::dlaa::LogStats(false);
-        double ms[qvfr::gpu::kPhases] = {};
-        for (int p = 0; p < qvfr::gpu::kPhases; ++p) ms[p] = gpuN_[p] ? gpuMs_[p] / gpuN_[p] : 0;
         const uint64_t frames = atlas_.TakeFrames();
-        char gpuSummary[160];
-        if (gpuSpans_)
-            std::snprintf(gpuSummary, sizeof gpuSummary,
-                          "GPU per frame outer L %.2f, outer R %.2f, focus L %.2f, focus R %.2f ms",
-                          ms[0], ms[1], ms[2], ms[3]);
-        else
-            std::snprintf(gpuSummary, sizeof gpuSummary, "GPU timing off (gpu_spans=1 to measure)");
         char line[960];
         const uint64_t requests = fixRequests_.exchange(0), refused = fixRefused_.exchange(0);
         const qvfr::imgcheck::Counts check = qvfr::imgcheck::GetCounts();
@@ -526,7 +504,7 @@ public:
                       qvfr_fixation_m(), (unsigned long long)(check.compared - checkSeen_.compared),
                       (unsigned long long)(check.bad - checkSeen_.bad),
                       (unsigned long long)(check.warnings - checkSeen_.warnings), (unsigned long long)boxJumps_,
-                      UpscalerState(frames).c_str(), gpuSummary);
+                      UpscalerState(frames).c_str(), gpuTimes_.Summary().c_str());
         checkSeen_ = check;
         if (const int skipped = echoSkipped_.exchange(0)) {
             const size_t used = std::strlen(line);
@@ -535,35 +513,12 @@ public:
         }
         Info(line);
         qvfr::Log("Sim-QVFR: %s", line + 11);
-        if (gpuSpans_ && gpuFrames_) {
-            char head[256];
-            std::snprintf(head, sizeof head,
-                          "ams2-qvfr: GPU spans (last %.0f s, %u frames, frame avg %.2f ms; phases outer L %.2f, "
-                          "outer R %.2f, focus L %.2f, focus R %.2f",
-                          (now - statsT0_) / 1000, gpuFrames_, gpuFrameMs_ / gpuFrames_, ms[0], ms[1], ms[2], ms[3]);
-            std::string spanLine = head;
-            if (gpuN_[qvfr::gpu::ComposeL] || gpuN_[qvfr::gpu::ComposeR]) {
-                char comp[80];
-                std::snprintf(comp, sizeof comp, ", compose L %.2f, compose R %.2f",
-                              ms[qvfr::gpu::ComposeL], ms[qvfr::gpu::ComposeR]);
-                spanLine += comp;
+        if (gpuSpans_) {
+            if (const std::string spans = gpuTimes_.Spans(qvfr::gpu::SpanName); !spans.empty()) {
+                const std::string text = "ams2-qvfr: GPU spans (ms, average of the frames that had them): " + spans;
+                Info(text.c_str());
+                qvfr::Log("Sim-QVFR: %s", text.c_str() + 11);
             }
-            spanLine += " ms)";
-            std::string spans;
-            for (int s = 0; s < qvfr::gpu::kSpans; ++s) {
-                if (!gpuSpanN_[s]) continue;
-                char item[96];
-                if (gpuSpanN_[s] != gpuFrames_)
-                    std::snprintf(item, sizeof item, "%s%s %.3f (%u)", spans.empty() ? "" : ", ",
-                                  qvfr::gpu::SpanName(s), gpuSpanMs_[s] / gpuSpanN_[s], gpuSpanN_[s]);
-                else
-                    std::snprintf(item, sizeof item, "%s%s %.3f", spans.empty() ? "" : ", ",
-                                  qvfr::gpu::SpanName(s), gpuSpanMs_[s] / gpuSpanN_[s]);
-                spans += item;
-            }
-            if (!spans.empty()) spanLine += "; spans: " + spans;
-            Info(spanLine.c_str());
-            qvfr::Log("Sim-QVFR: %s", spanLine.c_str() + 11);
         }
         if (framegenWanted_) {
             std::snprintf(line, sizeof line, "ams2-qvfr: frame generation inputs, last %.0f s: vectors %s; both outer "
@@ -583,12 +538,7 @@ public:
         }
         statsT0_ = now;
         outerOnly_ = noViews_ = dropped_ = gazeFrames_ = gazeSamples_ = boxJumps_ = 0;
-        gpuFrameMs_ = 0.0;
-        gpuFrames_ = 0;
-        std::fill(std::begin(gpuMs_), std::end(gpuMs_), 0.0);
-        std::fill(std::begin(gpuN_), std::end(gpuN_), 0u);
-        std::fill(std::begin(gpuSpanMs_), std::end(gpuSpanMs_), 0.0);
-        std::fill(std::begin(gpuSpanN_), std::end(gpuSpanN_), 0u);
+        gpuTimes_.Reset();
     }
 
     // Every xrWaitFrame while the core's frame generation is on.
@@ -998,12 +948,7 @@ private:
     double statsT0_ = 0;
     qvfr::imgcheck::Counts checkSeen_;  // the image check's counts at the last stats line
     bool gpuSpans_ = false;
-    double gpuFrameMs_ = 0.0;
-    uint32_t gpuFrames_ = 0;
-    double gpuMs_[qvfr::gpu::kPhases] = {};
-    uint32_t gpuN_[qvfr::gpu::kPhases] = {};
-    double gpuSpanMs_[qvfr::gpu::kSpans] = {};
-    uint32_t gpuSpanN_[qvfr::gpu::kSpans] = {};
+    sqvfr_mod::GpuTimes gpuTimes_;  // since the last stats line
     std::string order_;
     int orderLeft_ = 3;
     bool framegenWanted_ = false;  // the core's frame generation asks for vectors this launch
