@@ -72,7 +72,8 @@ const char* const kSpanNames[kSpans] = {
     "dlss displays outer L", "dlss displays outer R", "dlss displays focus L", "dlss displays focus R",
     "carry outer L", "carry outer R", "carry focus L", "carry focus R",
     "frame gen inputs outer L", "frame gen inputs outer R", "frame gen inputs focus L", "frame gen inputs focus R",
-    "o3 in L", "o3 in R", "o3 mvr L", "o3 mvr R", "o3 back L", "o3 back R", "o3 out L", "o3 out R"};
+    "o3 in L", "o3 in R", "o3 mvr L", "o3 mvr R", "o3 back L", "o3 back R", "o3 out L", "o3 out R",
+    "live track outer L", "live track outer R", "live track focus L", "live track focus R", "early map L", "early map R"};
 
 template <class T>
 void SafeRelease(T*& p) {

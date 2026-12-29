@@ -54,6 +54,8 @@ enum Span {
     // O3, outer's CForwardRender (mvr_pass): the targets into the copies at its first bind, the MVR draws, slice 0 back
     // into the game's targets, slice 1 into focus's clones.
     O3InL, O3InR, O3MvrL, O3MvrR, O3BackL, O3BackR, O3OutL, O3OutR,
+    LtOuterL, LtOuterR, LtFocusL, LtFocusR,  // CLiveTrackRender (outer: with the MVR part; skipped: what replaces it)
+    EarlyMapL, EarlyMapR,                    // focus's live track map run early in outer's group
     kSpans
 };
 const char* SpanName(int s);  // "p1 outer L", ...

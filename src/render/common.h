@@ -176,6 +176,8 @@ struct Config {
     bool resolveTest = false;
     // Execute time of every task of the eye groups, one log line per group with the stats (M9 step 4 diagnostics).
     bool taskProfile = false;
+    // Seconds between two frames whose constant buffers are compared between the eyes (eye_consts.h), 0 = off (live).
+    int eyeConstants = 0;
     // The proxy's own CPU time in its D3D11 detours and the task hook, one log line per eye group with the stats
     // (hook_prof.h, mvr_optimizations O1 step 0 diagnostics).
     bool hookProfile = false;
@@ -227,6 +229,9 @@ struct Config {
     // Live: the stash's depth made conservative for focus's later LESS_EQUAL passes (forward, velocity): the farthest of
     // its 3 x 3 neighbourhood (dilate), plus mvr_depth_slope pixels' worth of its local slope, plus this many float steps.
     int mvrDepthBias = 32;
+    // Live: at least so many millimetres farther (mvr_depth_mm), for the passes that the engine draws with its own matrices of
+    // another recording of the scene: the velocity passes, outer R's forward pass over the depth of the four views.
+    float mvrDepthMm = 1.0f;
     float mvrDepthSlope = 0.0f;
     bool mvrDepthDilate = true;
     // Live: MVR forward step 1 (docs/mvr.md B9a): focus L's SSAO and lights (1) or its SSAO only (2) run in outer L's
@@ -349,6 +354,10 @@ struct Config {
     // 2 (diagnosis): the pass runs into scratch textures, the early run draws focus's map as before, and every 5 s a
     // shot compares both per eye and target (mvr_pass.h SetLiveTrackMvr).
     int mvrLiveTrackMvr = 1;
+    // Live: outer L's live track and G-buffer passes draw outer R and focus R too, and outer R's group skips recording and
+    // drawing them (mvr_pass.h SetFourViews). 2: drawn as with 0, only what would keep them from it is counted.
+    int mvrFourViews = 0;
+    bool mvrFourMvr = true;  // Live: their focus by Multi-View Rendering (mvr_pass.h SetFourPairs)
     // Live (O3, docs/mvr_optimizations.md): outer's CForwardRender draws focus's transparent objects as view 1 of MVR
     // and the focus group records its forward without objects and without culling (mvr_pass.h SetForwardTransparent).
     int mvrForwardTransparent = 2;

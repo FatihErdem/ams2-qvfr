@@ -287,6 +287,8 @@ Config ReadConfig(const fs::path& ini) {
     c.resolveFail = Narrow(IniPathValue(ini, L"debug", L"resolve_fail"));
     c.resolveTest = IniInt(ini, L"debug", L"resolve_test", 0) != 0;
     c.taskProfile = IniInt(ini, L"debug", L"task_profile", 0) != 0;
+    c.eyeConstants = std::clamp(IniInt(ini, L"debug", L"eye_constants", 0), 0, 3600);
+    if (c.eyeConstants) Log("Settings: [debug] eye_constants=%d", c.eyeConstants);
     c.hookProfile = IniInt(ini, L"debug", L"hook_profile", 0) != 0;
     c.framegenInputs = IniInt(ini, L"debug", L"framegen_inputs", 0) != 0;
     c.framegenHead = IniInt(ini, L"debug", L"framegen_head", 1) != 0;
@@ -312,6 +314,7 @@ Config ReadConfig(const fs::path& ini) {
     c.mvrJitterFix = IniInt(ini, L"debug", L"mvr_jitter_fix", 1) != 0;
     c.mvrModeKey = IniInt(ini, L"debug", L"mvr_mode_key", IniInt(ini, L"debug", L"mvr_late_key", c.mvrModeKey));
     c.mvrDepthBias = std::clamp(IniInt(ini, L"debug", L"mvr_depth_bias", c.mvrDepthBias), 0, 1 << 20);
+    c.mvrDepthMm = std::clamp(IniFloat(ini, L"debug", L"mvr_depth_mm", c.mvrDepthMm), 0.0f, 100.0f);
     c.mvrDepthSlope = std::clamp(IniFloat(ini, L"debug", L"mvr_depth_slope", c.mvrDepthSlope), 0.0f, 16.0f);
     c.mvrDepthDilate = IniInt(ini, L"debug", L"mvr_depth_dilate", c.mvrDepthDilate ? 1 : 0) != 0;
     c.mvrEarly = std::clamp(IniInt(ini, L"debug", L"mvr_early", 1), 0, 5);
@@ -362,6 +365,8 @@ Config ReadConfig(const fs::path& ini) {
     c.mvrLiveTrackSkipKey = IniInt(ini, L"debug", L"mvr_livetrack_skip_key", c.mvrLiveTrackSkipKey);
     c.mvrLiveTrackEarly = IniInt(ini, L"debug", L"mvr_livetrack_early", 1) != 0;
     c.mvrLiveTrackMvr = std::clamp(IniInt(ini, L"debug", L"mvr_livetrack_mvr", 1), 0, 2);
+    c.mvrFourViews = std::clamp(IniInt(ini, L"debug", L"mvr_four_views", 0), 0, 4);
+    c.mvrFourMvr = IniInt(ini, L"debug", L"mvr_four_mvr", 1) != 0;
     c.mvrForwardTransparent = std::clamp(IniInt(ini, L"debug", L"mvr_forward_transparent", 2), 0, 2);
     c.mvrForwardTransparentLate = IniInt(ini, L"debug", L"mvr_forward_transparent_late", 1) != 0;
     c.mvrEmptyQueue = IniInt(ini, L"debug", L"mvr_empty_queue", 0) != 0;
@@ -374,23 +379,23 @@ Config ReadConfig(const fs::path& ini) {
             "cull_key=0x%X sun_effects=%d sun_effects_modifier=0x%X sun_effects_key=0x%X taa_views=%d "
             "taa_views_modifier=0x%X taa_views_key=0x%X taa_motion_fix=%d taa_motion_fix_key=0x%X task_profile=%d "
             "hook_profile=%d clones_map_cache=%d hook_fast=%d mvr_bind_skip=%d mvr_state_track=%d mvr_vs_patch=%d "
-            "mvr_vs_view0=%d mvr_ps_patch=%d mvr_gbuffer=%d mvr_modifier=0x%X mvr_key=0x%X mvr_jitter_fix=%d mvr_mode_key=0x%X mvr_depth_bias=%d mvr_depth_slope=%.3f mvr_depth_dilate=%d "
+            "mvr_vs_view0=%d mvr_ps_patch=%d mvr_gbuffer=%d mvr_modifier=0x%X mvr_key=0x%X mvr_jitter_fix=%d mvr_mode_key=0x%X mvr_depth_bias=%d mvr_depth_mm=%.2f mvr_depth_slope=%.3f mvr_depth_dilate=%d "
             "mvr_early=%d mvr_early_key=0x%X mvr_map_key=0x%X mvr_shot_compare=%d mvr_forward_test=%d "
             "mvr_forward=%d mvr_forward_key=0x%X mvr_forward_depth=%d mvr_forward_depth_key=0x%X mvr_velocity=%d "
             "mvr_velocity_key=0x%X mvr_velocity_skip=%d mvr_velocity_skip_key=0x%X mvr_gbuffer_ps=%d "
             "mvr_gbuffer_ps_key=0x%X mvr_direct_extract=%d mvr_direct_extract_key=0x%X mvr_native_targets=%d "
             "mvr_native_key=0x%X mvr_ms_color_skip=%d mvr_ms_color_skip_key=0x%X mvr_ms_slices=%d mvr_forward_other=%d mvr_gbuffer_with_forward=%d "
-            "mvr_gbuffer_slices=%d mvr_livetrack_skip=%d mvr_livetrack_skip_key=0x%X mvr_livetrack_early=%d mvr_livetrack_mvr=%d mvr_forward_transparent=%d mvr_forward_transparent_late=%d mvr_empty_queue=%d queue_breakdown=%d mvr_velocity_record_skip=%d",
+            "mvr_gbuffer_slices=%d mvr_livetrack_skip=%d mvr_livetrack_skip_key=0x%X mvr_livetrack_early=%d mvr_livetrack_mvr=%d mvr_four_views=%d mvr_four_mvr=%d mvr_forward_transparent=%d mvr_forward_transparent_late=%d mvr_empty_queue=%d queue_breakdown=%d mvr_velocity_record_skip=%d",
             c.overlay, c.overlayKeyMod, c.overlayKey, c.freezeKeyMod, c.freezeKey, c.outerKeyMod, c.outerKey,
             c.gazeKeyMod, c.gazeKey, c.clones, c.clonesKeyMod, c.clonesKey, c.clonesViewportFix, c.clonesBindFix,
             c.shotClones, c.focusCull, c.cullKeyMod, c.cullKey, c.sunEffects, c.sunKeyMod, c.sunKey, c.taaViews,
             c.taaViewsKeyMod, c.taaViewsKey, c.taaMotionFix, c.taaMotionFixKey, c.taskProfile, c.hookProfile, c.clonesMapCache, c.hookFast, c.mvrBindSkip, c.mvrStateTrack, c.mvrVsPatch, c.mvrVsView0, c.mvrPsPatch, c.mvrGbuffer, c.mvrKeyMod, c.mvrKey,
-            c.mvrJitterFix, c.mvrModeKey, c.mvrDepthBias, c.mvrDepthSlope, c.mvrDepthDilate,
+            c.mvrJitterFix, c.mvrModeKey, c.mvrDepthBias, c.mvrDepthMm, c.mvrDepthSlope, c.mvrDepthDilate,
             c.mvrEarly, c.mvrEarlyKey, c.mvrMapKey, c.mvrShotCompare, c.mvrForwardTest, c.mvrForward,
             c.mvrForwardKey, c.mvrForwardDepth, c.mvrForwardDepthKey, c.mvrVelocity, c.mvrVelocityKey,
             c.mvrVelocitySkip, c.mvrVelocitySkipKey, c.mvrGbufferPs, c.mvrGbufferPsKey, c.mvrDirectExtract,
             c.mvrDirectExtractKey, c.mvrNativeTargets, c.mvrNativeKey, c.mvrMsColorSkip, c.mvrMsColorSkipKey, c.mvrMsSlices,
-            c.mvrForwardOther, c.mvrGbufferWithForward, c.mvrGbufferSlices, c.mvrLiveTrackSkip, c.mvrLiveTrackSkipKey, c.mvrLiveTrackEarly, c.mvrLiveTrackMvr, c.mvrForwardTransparent, c.mvrForwardTransparentLate, c.mvrEmptyQueue, c.queueBreakdown, c.mvrVelocityRecordSkip);
+            c.mvrForwardOther, c.mvrGbufferWithForward, c.mvrGbufferSlices, c.mvrLiveTrackSkip, c.mvrLiveTrackSkipKey, c.mvrLiveTrackEarly, c.mvrLiveTrackMvr, c.mvrFourViews, c.mvrFourMvr, c.mvrForwardTransparent, c.mvrForwardTransparentLate, c.mvrEmptyQueue, c.queueBreakdown, c.mvrVelocityRecordSkip);
     const std::string dlaa = IniString(ini, L"dlaa", L"mode", L"off");
     c.dlaa = dlaa == "dlaa" || dlaa == "dlss";
     c.dlaaSr = dlaa == "dlss";
@@ -782,6 +787,7 @@ bool ReloadConfig(bool force) {
     c.taaMotionFix = n.taaMotionFix;
     c.taaMotionFixKey = n.taaMotionFixKey;
     c.taskProfile = n.taskProfile;
+    c.eyeConstants = n.eyeConstants;
     c.hookProfile = n.hookProfile;
     c.framegenInputs = n.framegenInputs;
     c.framegenCaptureKey = n.framegenCaptureKey;
@@ -794,6 +800,7 @@ bool ReloadConfig(bool force) {
     c.mvrJitterFix = n.mvrJitterFix;
     c.mvrModeKey = n.mvrModeKey;
     c.mvrDepthBias = n.mvrDepthBias;
+    c.mvrDepthMm = n.mvrDepthMm;
     c.mvrDepthSlope = n.mvrDepthSlope;
     c.mvrDepthDilate = n.mvrDepthDilate;
     c.mvrEarly = n.mvrEarly;
@@ -832,6 +839,8 @@ bool ReloadConfig(bool force) {
     c.mvrLiveTrackSkipKey = n.mvrLiveTrackSkipKey;
     c.mvrLiveTrackEarly = n.mvrLiveTrackEarly;
     c.mvrLiveTrackMvr = n.mvrLiveTrackMvr;
+    c.mvrFourViews = n.mvrFourViews;
+    c.mvrFourMvr = n.mvrFourMvr;
     c.mvrForwardTransparent = n.mvrForwardTransparent;
     c.mvrForwardTransparentLate = n.mvrForwardTransparentLate;
     c.mvrEmptyQueue = n.mvrEmptyQueue;

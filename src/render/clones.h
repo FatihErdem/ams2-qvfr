@@ -116,12 +116,14 @@ bool SwappedIn(Set set);
 // (clones without a twin stay shared). Original() of a twin is the engine's texture.
 // Render thread, at the start of each eye group: the focus eye of the work that follows (0 L, 1 R).
 void SetFocusEye(int eye);
+int FocusEye();
 // B20 K4: with DLSS SR running in this frame (SetSrActive) the twin is of the focus scene clone when the texture has one
 // (CloneOf(…, FocusScene) and the focus scene set's swap give it to eye 1 too), else of the focus clone.
+// view: of the clone at focus's view size, CloneOf(original, Focus), also then.
 // Render thread: `original`'s focus clone gets a twin at the next frame start (no-op without a focus clone).
-void WantTwin(ID3D11Resource* original);
+void WantTwin(ID3D11Resource* original, bool view = false);
 // Render thread: `original`'s focus clone (as WantTwin picks it) has its twin now.
-bool HasTwin(ID3D11Resource* original);
+bool HasTwin(ID3D11Resource* original, bool view = false);
 // B20 K4: focus at the game's size with outer smaller (the MVR corner layout) gets an identity focus set: each texture
 // focus writes is its own focus clone (views of ours on the engine's texture, no memory), so focus R's twins of the
 // textures outer's groups write for it work as with clones of their own. A change drops the clones (learned again).
@@ -147,6 +149,25 @@ bool IsClone(ID3D11Resource* res);
 // array is the array too: outer's swapped fields and views are like the engine's (slice 0), the size fields and the
 // viewport check say outer's size (the corner at the top left of slice 0). Focus's clones are slices 1 and 2 as above.
 void WantArray(ID3D11Resource* original, UINT slices = 2, bool outerSlice = false);
+// The four views of outer L's passes (mvr_pass, mvr_four_views): `original` (the engine's texture or already an array of
+// ours) gets an array of four slices at the next frame start, a smaller one is made again. `ownClones`: focus's clones of
+// it stay textures of their own, slices 1..3 are the pass's (else slices 1 and 3 are focus L's and focus R's clones).
+// Render thread.
+void WantFourSlices(ID3D11Resource* original, bool ownClones);
+// Any thread, lock-free: `res` is an array whose slices from 1 on are no clones (WantFourSlices with ownClones).
+bool IsScratchArray(ID3D11Resource* res);
+// Outer R's own copies of targets both outers draw into (mvr_pass, the four views of the forward pass): outer R's SSAO and
+// lights run in outer L's group, whose forward pass still reads outer L's images. `shared`: the texture as outer L has it
+// bound (the engine's, an array of ours or outer's clone). Its copy is slice kRightSlice of an array of four slices, else a
+// texture of its own, made at the next frame start. While SetRight is on, every bind, clear, copy and resolve of the shared
+// texture goes to the copy (as the bind fix; the engine's fields stay: both outers have one size). Dropped with the clones.
+// Render thread.
+constexpr UINT kRightSlice = 2;
+bool WantRight(ID3D11Resource* shared);  // false: a texture that cannot have one
+ID3D11Texture2D* RightOf(ID3D11Resource* shared, UINT* slice = nullptr);  // not referenced; null: none now
+void SetRight(ID3D11DeviceContext* imm, bool on);  // inside an outer group; no-op without copies
+bool RightIn();
+void DropRight();
 // B20 K5b with DLSS SR (docs/mvr.md): `original`'s focus scene clone becomes a three-slice array of ours (single-sample,
 // one mip, focus's render size) when the clones are made again at the next frame start. Focus L's swapped fields and
 // translated views see slice 1, focus R's (its twin, no memory of its own) slice 2; slice 0 is the MVR pass's scratch
@@ -156,14 +177,16 @@ void WantSceneSlices(ID3D11Resource* original);
 bool IsArray(ID3D11Resource* res);
 // Render thread (B20 K5): `res` is an array whose outer clone is its own slice 0; w, h: outer's corner of it.
 bool OuterSlice(ID3D11Resource* res, uint32_t* w = nullptr, uint32_t* h = nullptr);
-// Render thread: the slice of `original`'s array that focus's work of `eye` uses as its clone (1 focus L, 2 focus R
-// with its twin, 1 for focus R before its twin is made), 0 when the focus clone is a texture of its own (or none).
+// Render thread: the slice of `original`'s array that focus's work of `eye` uses as its clone (1 focus L, the last one
+// focus R with its twin, 1 for focus R before its twin is made), 0 when the focus clone is a texture of its own (or none).
 // w, h: focus's size of the slice clone (when not null and the result is not 0). B20 K5b: with DLSS SR running (the
 // focus scene clone as WantTwin picks it) the slice of the focus scene clone's array (WantSceneSlices); view: of the clone
 // at focus's view size, CloneOf(original, Focus), also then.
 int FocusSlice(ID3D11Resource* original, int eye, uint32_t* w = nullptr, uint32_t* h = nullptr, bool view = false);
 // Any thread: changes whenever the clones are dropped (views kept on old clones would keep them alive).
 uint32_t Generation();
+// Any thread: changes whenever outer R's own copies are dropped (Generation() does not when they go alone, DropRight).
+uint32_t RightGeneration();
 // The engine device's size constants (device from the factory hook): the render target size of command contexts
 // 0..3 (+0x9b18, stride 0xe60) and the postprocess object's scene size (+0x100). False: no device yet or not
 // readable. S1 probe (mvr_pass task map).
@@ -246,6 +269,7 @@ struct TestState {
     uint64_t cloneUses = 0, leaks = 0, translated = 0, viewportsFixed = 0, viewportMismatches = 0;
     uint64_t bindsToClone = 0, bindsToOriginal = 0, lazyViews = 0;
     int twins = 0, twinViews = 0;
+    int targets = 0;  // target views with sizes for the viewport check, all sets
     int arrays = 0;  // B17
     uint64_t arrayFixes = 0, arrayLazy = 0, arrayCopies = 0;
     uint64_t sliceResolves = 0, sliceResolveFails = 0, sliceCopies = 0;  // B20 K5
