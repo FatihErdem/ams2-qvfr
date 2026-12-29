@@ -8,6 +8,7 @@
 #pragma once
 
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 
 namespace qvfr::hookprof {
@@ -52,6 +53,15 @@ enum Counter : uint8_t {
 
 extern std::atomic<bool> g_on;
 __forceinline bool On() noexcept { return g_on.load(std::memory_order_relaxed); }
+// [debug] hook_fast (live): the shader memos (MemoSlot) spread addresses by a Fibonacci hash.
+extern std::atomic<bool> g_fast;
+inline bool Fast() { return g_fast.load(std::memory_order_relaxed); }
+void SetFast(bool on);
+// A memo slot of 2^bits for an object address: by its bits from 4 up, or (Fast) Fibonacci-hashed.
+inline size_t MemoSlot(const void* p, unsigned bits) {
+    if (Fast()) return (size_t)(((uintptr_t)p * 0x9E3779B97F4A7C15ull) >> (64 - bits));
+    return ((uintptr_t)p >> 4) & ((size_t(1) << bits) - 1);
+}
 
 struct Scope {
     uint64_t t0;

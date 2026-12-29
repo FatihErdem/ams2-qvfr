@@ -10,6 +10,7 @@
 namespace qvfr::hookprof {
 
 std::atomic<bool> g_on{false};
+std::atomic<bool> g_fast{true};
 
 namespace {
 
@@ -178,6 +179,12 @@ void SubScope::Exit() noexcept {
 
 void CountSlow(Counter c, uint32_t n) noexcept {
     Add(g_b[BucketOf()].counter[c], n);
+}
+
+void SetFast(bool on) {
+    if (on == Fast()) return;
+    g_fast = on;
+    Log("Hook profile: hook_fast %s (Fibonacci-hashed shader memos)", on ? "on" : "off");
 }
 
 void SetGroup(int group) {
