@@ -25,7 +25,8 @@ enum Phase { OuterL, OuterR, FocusL, FocusR, ComposeL, ComposeR, kPhases };
 const char* PhaseName(int p);  // CSV column part: outer_l, ..., compose_r
 
 // Render thread only (other threads are ignored). FrameStart at the WaitGetPoses exit of frame `no`; FrameEnd right
-// before the last Submit of the frame. A mark that was already set in the frame keeps its first value.
+// before the last Submit of the frame (the Sim-QVFR mod: at its xrEndFrame). A mark that was already set in the frame
+// keeps its first value.
 void FrameStart(uint64_t no);
 void FrameEnd();
 void Begin(Phase p);
