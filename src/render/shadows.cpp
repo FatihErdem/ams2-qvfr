@@ -554,8 +554,10 @@ ID3D11PixelShader* GetCockpitTwin(ID3D11Device* dev, LightPsInfo& info) {
                 out.push_back(dIdx);
                 out.push_back(Select1(kOperandInput, 2u));  // v2.z
                 out.push_back(2u);
-                // mad_sat rT.x, |rT.x|, l(1.0 / 0.7), l(-0.8 / 0.7)  -> 0 at <=0.8m (cockpit), 1 at >=1.5m (track/cars)
+                // mad_sat rT.x, |rT.x|, l(1.0 / 0.6), l(-1.2 / 0.6) -> 0 at <=1.2m (wheel/dash/pedals), 1 at >=1.8m
                 constexpr uint32_t kSat = 1u << 13;
+                constexpr uint32_t kOpMax = 0x34u;
+                constexpr uint32_t kSrcCbY = 2u | (2u << 2) | (1u << 4) | (8u << 12) | (2u << 20);  // cb#[#].y
                 out.push_back(kOpMad | kSat | (10u << 24));
                 out.push_back(Dst(kOperandTemp, 1u));
                 out.push_back(rT);
@@ -563,9 +565,29 @@ ID3D11PixelShader* GetCockpitTwin(ID3D11Device* dev, LightPsInfo& info) {
                 out.push_back(0x81u);  // D3D10_SB_OPERAND_MODIFIER_ABS
                 out.push_back(rT);
                 out.push_back(kSrcImm1);
-                out.push_back(fbits(1.0f / 0.7f));
+                out.push_back(fbits(1.0f / 0.6f));
                 out.push_back(kSrcImm1);
-                out.push_back(fbits(-0.8f / 0.7f));
+                out.push_back(fbits(-1.2f / 0.6f));
+                // Keep overhead racetrack floodlights (cb0[11].y = lightViewPos.y > 1.5..2.5m) at 100% for open-roof cars:
+                // mad_sat rT.y, cb0[11].y, l(1.0), l(-1.5)
+                out.push_back(kOpMad | kSat | (10u << 24));
+                out.push_back(Dst(kOperandTemp, 2u));  // .y
+                out.push_back(rT);
+                out.push_back(kSrcCbY);
+                out.push_back(0u);   // cb0
+                out.push_back(11u);  // lightViewPos
+                out.push_back(kSrcImm1);
+                out.push_back(kFloatOne);
+                out.push_back(kSrcImm1);
+                out.push_back(fbits(-1.5f));
+                // max rT.x, rT.x, rT.y
+                out.push_back(kOpMax | (7u << 24));
+                out.push_back(Dst(kOperandTemp, 1u));
+                out.push_back(rT);
+                out.push_back(Select1(kOperandTemp, 0u));
+                out.push_back(rT);
+                out.push_back(Select1(kOperandTemp, 1u));
+                out.push_back(rT);
                 depthCaptured = true;
             }
         }
@@ -588,7 +610,7 @@ ID3D11PixelShader* GetCockpitTwin(ID3D11Device* dev, LightPsInfo& info) {
         info.twinFailed = true;
         return nullptr;
     }
-    Log("Shadows: created cockpit firewall-bleed-fixed twin PS for unshadowed spotlight %s (0.8m..1.5m fade, %d outputs)",
+    Log("Shadows: created cockpit firewall-bleed-fixed twin PS for unshadowed spotlight %s (1.2m..1.8m fade, overhead lights kept, %d outputs)",
         info.sum, outputsScaled);
     return info.cockpitTwin.Get();
 }
