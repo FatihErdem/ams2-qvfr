@@ -116,6 +116,8 @@
 //                                     made-up runtimes (gaze_sync_smoke.cpp)
 //   --gaze-thread                     without SteamVR and without the proxy DLL: the gaze lookup on its own thread
 //                                     (gaze_thread_smoke.cpp)
+//   --cpu-isolation                   without SteamVR and without the proxy DLL: the render thread's own core, set and
+//                                     taken back on this process (cpu_isolation_smoke.cpp)
 //   --xr-layer                        without SteamVR: the proxy DLL as an OpenXR API layer between a fake loader and a
 //                                     fake runtime (extension, gaze set in attach and sync, own sync, gaze, 2 sessions)
 //   --framegen                        without SteamVR: frame generation ([framegen]): its timing, the module and the
@@ -3849,6 +3851,7 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--xr-gaze-layers")) xrGazeLayersTest = true;
         else if (!strcmp(argv[i], "--gaze-sync")) return RunGazeSync();
         else if (!strcmp(argv[i], "--gaze-thread")) return RunGazeThread();
+        else if (!strcmp(argv[i], "--cpu-isolation")) return RunCpuIsolation();
         else if (!strcmp(argv[i], "--vectorxr-switch")) vectorXrSwitchTest = true;
         else if (!strcmp(argv[i], "--cpu-profile")) cpuProfileTest = true;
         else if (!strcmp(argv[i], "--openxr")) openxr = true;

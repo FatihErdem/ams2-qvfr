@@ -64,6 +64,8 @@ struct Settings {
     std::string framegen = "off";    // off, auto, 2x (the developers' repeat reads as off)
     int framegenBelow = 95;          // auto_below_percent 50..98
     bool framegenFlow = true;        // optical_flow
+    // [cpu]: render-thread core isolation via Win32 CPU Sets (live).
+    bool cpuIsolateMain = false;
     // Testers
     bool csvAlways = false;
     int benchKey = 0;

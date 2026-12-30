@@ -160,6 +160,7 @@ Settings Read(const IniFile& ini) {
     if (s.framegen != "auto" && s.framegen != "2x") s.framegen = "off";
     s.framegenBelow = (int)Clamp((float)ParseInt(ini.GetOr("framegen", "auto_below_percent", ""), 95), 50, 98);
     s.framegenFlow = ParseInt(ini.GetOr("framegen", "optical_flow", ""), 1) != 0;
+    s.cpuIsolateMain = ParseInt(ini.GetOr("cpu", "isolate_main_thread", ""), 0) != 0;
     s.csvAlways = ParseInt(ini.GetOr("timing", "csv_always", ""), 0) != 0;
     s.benchKey = ParseInt(ini.GetOr("benchmark", "key", ""), 0);
     s.shotKey = ParseInt(ini.GetOr("quad", "shot_key", ""), 0);

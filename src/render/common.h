@@ -185,6 +185,8 @@ struct Config {
     int cpuProfileKeyMod = VK_RCONTROL;
     int cpuProfileKey = 0;
     float cpuProfileDurationS = 30.0f;
+    // [cpu] isolate_main_thread: isolate render thread onto its own physical core via Win32 CPU Sets (live).
+    bool cpuIsolateMain = false;
     // Live: the frame generation inputs (framegen_source.h) are made without a frame generator, for tests.
     bool framegenInputs = false;
     // Live: test_modifier + this key saves frames for --framegen-replay (framegen_capture.h).

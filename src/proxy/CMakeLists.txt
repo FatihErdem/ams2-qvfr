@@ -76,6 +76,7 @@ add_library(qvfr_proxy SHARED
   wrappers.cpp
   frame.cpp
   cpu_profile.cpp
+  cpu_isolation.cpp
   experiment.cpp
   vr_system.cpp
   compose.cpp
