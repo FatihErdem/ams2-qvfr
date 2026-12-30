@@ -192,7 +192,7 @@ overlay opened (menus, loading and the first seconds on track do not count), the
 GPU's temperature and clock (NVIDIA, or AMD on Linux), video memory, memory, and the load of each processor core with the busiest one's, and the cost of DLSS and DLSS5 when they are on. 
 The minimal one shows the frame rate and the GPU and CPU frame times, each with a small graph of the last frames.
 
-## Sim-QVFR mod (0.8.0 beta only)
+## Sim-QVFR mod
 
 The same quad views also come as a mod for [Sim-QVFR](https://github.com/Williem3/Sim-QVFR). Sim-QVFR then does the rest:
 it puts the views together, follows your eyes, and gives you its performance overlay, its headset menu and its settings
@@ -207,14 +207,10 @@ Sim-QVFR 2.0.0 or newer.
 3. Sim-QVFR is OpenXR only, so the game's `x64\openvr_api.dll` has to hand the game over to it. Sim-QVFR 2.0.5 or
    newer checks this file in Launch checks:
    - **With the AMS2-QVFR standalone release 0.8.0-beta1 or newer installed:** nothing to do. Its `openvr_api.dll` hands
-     the game to Sim-QVFR when you start it with **Launch**, and renders on its own when you start the game without
-     Sim-QVFR. Launch checks show it as ready. Do not click **Use the mod's file** in an older Sim-QVFR: it replaces the
-     standalone release's file, and the standalone release stops working until you click **Repair** on the **Files**
-     page of its settings app `x64\qvfr\qvfr_config.exe`.
+     the game to Sim-QVFR when you start it with **Launch**, and renders standalone mod when you start the game without
+     Sim-QVFR.
    - **Without the AMS2-QVFR standalone release installed:** in Launch checks, click **Use the mod's file**. Sim-QVFR
-     copies the mod's `openvr_api.dll` into the game's `x64` folder and keeps the game's own file beside it, and
-     **Remove Mod…** puts it back. In Sim-QVFR older than 2.0.5, do it by hand: in the game's `x64` folder, rename
-     `openvr_api.dll` to `openvr_api.dll.original` and copy `openvr_api.dll` from the zip there.
+     copies the mod's `openvr_api.dll` into the game's `x64` folder and keeps the game's own file beside it.
 4. Start the game with **Launch** in the Sim-QVFR launcher.
 
 **Settings.** The mod's settings are on Sim-QVFR's **Picture** tab. On the first start, the mod takes its upscaler,
