@@ -546,14 +546,22 @@ ID3D11PixelShader* GetCockpitTwin(ID3D11Device* dev, LightPsInfo& info) {
             if (dType == kOperandTemp && s1Type == kOperandInput && s1Idx == 2u && s1Comp == 3u &&
                 (dMask == 1u || dMask == 2u || dMask == 4u || dMask == 8u)) {
                 const uint32_t comp = dMask == 1u ? 0u : dMask == 2u ? 1u : dMask == 4u ? 2u : 3u;
-                // mad_sat rT.x, |rD.comp|, l(1.0 / 0.7), l(-0.8 / 0.7)  -> 0 at <=0.8m, 1 at >=1.5m
+                // mul rT.x, rD.comp, v2.z  -> exact view-space Z in meters
+                out.push_back(kOpMul | (7u << 24));
+                out.push_back(Dst(kOperandTemp, 1u));
+                out.push_back(rT);
+                out.push_back(Select1(kOperandTemp, comp));
+                out.push_back(dIdx);
+                out.push_back(Select1(kOperandInput, 2u));  // v2.z
+                out.push_back(2u);
+                // mad_sat rT.x, |rT.x|, l(1.0 / 0.7), l(-0.8 / 0.7)  -> 0 at <=0.8m (cockpit), 1 at >=1.5m (track/cars)
                 constexpr uint32_t kSat = 1u << 13;
                 out.push_back(kOpMad | kSat | (10u << 24));
                 out.push_back(Dst(kOperandTemp, 1u));
                 out.push_back(rT);
-                out.push_back(Select1(kOperandTemp, comp) | 0x80000000u);  // extended operand follows
+                out.push_back(Select1(kOperandTemp, 0u) | 0x80000000u);  // extended operand follows
                 out.push_back(0x81u);  // D3D10_SB_OPERAND_MODIFIER_ABS
-                out.push_back(dIdx);
+                out.push_back(rT);
                 out.push_back(kSrcImm1);
                 out.push_back(fbits(1.0f / 0.7f));
                 out.push_back(kSrcImm1);
