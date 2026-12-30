@@ -295,6 +295,21 @@
             </div>
 
             <div class="card">
+                <div class="chead"><span class="ctitle">CPU</span><span class="icon">&#xeb3f;</span></div>
+                <div class="cbody">
+                    <div class="row">
+                        <div class="label">
+                            <div class="name">Isolate render thread</div>
+                            <div class="desc">Gives the game's main thread a CPU core of its own. Needs 6 or more cores, and stays off if a tool like Process Lasso already sets the game's cores. It can help or hurt, so try it and watch your frames.</div>
+                        </div>
+                        <div class="control">
+                            <div class="switch"><input type="checkbox" data-checked="cpu_isolate"/><div class="knob"/></div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="card">
                 <div class="chead"><span class="ctitle">Eye tracking</span><span class="icon"></span></div>
                 <div class="cbody">
                     <div class="banner gaze-warn" data-if="no_gaze &amp;&amp; follow">

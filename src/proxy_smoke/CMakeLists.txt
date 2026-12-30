@@ -4,7 +4,7 @@
 # check, focus geometry, focus culling and clones modules directly: the render library is linked, the proxy's modules
 # the tests use are compiled in.
 add_executable(qvfr_proxy_smoke main.cpp xr_smoke.cpp gaze_sync_smoke.cpp gaze_thread_smoke.cpp
-               ../proxy/gaze_thread.cpp xr_order_smoke.cpp framegen_smoke.cpp
+               ../proxy/gaze_thread.cpp cpu_isolation_smoke.cpp ../proxy/cpu_isolation.cpp xr_order_smoke.cpp framegen_smoke.cpp
                framegen_picture_smoke.cpp framegen_headset.cpp framegen_openvr_headset.cpp
                ../proxy/framegen.cpp ../proxy/framegen_vr.cpp
                ../proxy/modern_vr.cpp ../proxy/framegen_share.cpp ../proxy/xr_layer_order.cpp sun_fx_smoke.cpp

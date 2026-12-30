@@ -1,6 +1,7 @@
 #include <windows.h>
 
 #include "frame.h"
+#include "cpu_isolation.h"
 #include "fps_hud.h"
 
 #include <d3d11.h>
@@ -1216,6 +1217,7 @@ void OnWaitGetPosesEnd(vr::IVRCompositor* real, vr::TrackedDevicePose_t* render,
         HandleHotkey(newest);
         PeriodicStats();
         ReloadConfig();
+        cpu_isolation::Sync(Cfg().cpuIsolateMain);
         TestScenarioFrame([](int step, const char* name) {
             char why[160];
             snprintf(why, sizeof(why), "end of test scenario %d (%s)", step, name);
@@ -1366,6 +1368,7 @@ void OnShutdown() {
         std::lock_guard lock(g_mutex);
         if (g_bench == Bench::Running) FinishRun(true);
         g_seqOn = false;
+        cpu_isolation::OnShutdown();
         diag::OnShutdown();
         g_bench = Bench::Idle;
         if (g_sessionCsv) {

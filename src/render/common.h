@@ -181,6 +181,8 @@ struct Config {
     // The proxy's own CPU time in its D3D11 detours and the task hook, one log line per eye group with the stats
     // (hook_prof.h, mvr_optimizations O1 step 0 diagnostics).
     bool hookProfile = false;
+    // [cpu] isolate_main_thread: isolate render thread onto its own physical core via Win32 CPU Sets (live).
+    bool cpuIsolateMain = false;
     // Live: the frame generation inputs (framegen_source.h) are made without a frame generator, for tests.
     bool framegenInputs = false;
     // Live: test_modifier + this key saves frames for --framegen-replay (framegen_capture.h).
