@@ -568,14 +568,50 @@ ID3D11PixelShader* GetCockpitTwin(ID3D11Device* dev, LightPsInfo& info) {
                 out.push_back(fbits(1.0f / 0.6f));
                 out.push_back(kSrcImm1);
                 out.push_back(fbits(-1.2f / 0.6f));
-                // Keep overhead racetrack floodlights (cb0[11].y = lightViewPos.y > 1.5..2.5m) at 100% for open-roof cars:
-                // mad_sat rT.y, cb0[11].y, l(1.0), l(-1.5)
-                out.push_back(kOpMad | kSat | (10u << 24));
-                out.push_back(Dst(kOperandTemp, 2u));  // .y
+                // True world-space height of light above camera (head-pitch/roll/yaw invariant!):
+                // worldDeltaY = lightViewPos.x * viewI[0].y + lightViewPos.y * viewI[1].y + lightViewPos.z * viewI[2].y
+                // (COMMON_BUFFER2 = cb12, row_major viewI = cb12[4..7])
+                constexpr uint32_t kSrcCbZ = 2u | (2u << 2) | (2u << 4) | (8u << 12) | (2u << 20);  // cb#[#].z
+                // mul rT.y, cb0[11].x, cb12[4].y
+                out.push_back(kOpMul | (9u << 24));
+                out.push_back(Dst(kOperandTemp, 2u));
+                out.push_back(rT);
+                out.push_back(kSrcCbX);
+                out.push_back(0u);
+                out.push_back(11u);
+                out.push_back(kSrcCbY);
+                out.push_back(12u);
+                out.push_back(4u);
+                // mad rT.y, cb0[11].y, cb12[5].y, rT.y
+                out.push_back(kOpMad | (11u << 24));
+                out.push_back(Dst(kOperandTemp, 2u));
                 out.push_back(rT);
                 out.push_back(kSrcCbY);
-                out.push_back(0u);   // cb0
-                out.push_back(11u);  // lightViewPos
+                out.push_back(0u);
+                out.push_back(11u);
+                out.push_back(kSrcCbY);
+                out.push_back(12u);
+                out.push_back(5u);
+                out.push_back(Select1(kOperandTemp, 1u));
+                out.push_back(rT);
+                // mad rT.y, cb0[11].z, cb12[6].y, rT.y
+                out.push_back(kOpMad | (11u << 24));
+                out.push_back(Dst(kOperandTemp, 2u));
+                out.push_back(rT);
+                out.push_back(kSrcCbZ);
+                out.push_back(0u);
+                out.push_back(11u);
+                out.push_back(kSrcCbY);
+                out.push_back(12u);
+                out.push_back(6u);
+                out.push_back(Select1(kOperandTemp, 1u));
+                out.push_back(rT);
+                // mad_sat rT.y, rT.y, l(1.0), l(-1.5) -> 0 for car headlights (<=1.5m above eye), 1 for overhead lamps (>=2.5m)
+                out.push_back(kOpMad | kSat | (9u << 24));
+                out.push_back(Dst(kOperandTemp, 2u));
+                out.push_back(rT);
+                out.push_back(Select1(kOperandTemp, 1u));
+                out.push_back(rT);
                 out.push_back(kSrcImm1);
                 out.push_back(kFloatOne);
                 out.push_back(kSrcImm1);
