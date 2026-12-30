@@ -3029,12 +3029,7 @@ __forceinline void TrackPsSrv(UINT s, UINT n, ID3D11ShaderResourceView* const* v
 __declspec(noinline) void SetSrvSlow(SetSrvFn orig, const char* m, ID3D11DeviceContext* c, UINT s, UINT n,
                                      ID3D11ShaderResourceView* const* v, void* caller, bool track, bool missCounted) {
     ID3D11ShaderResourceView* tmp[kMapMax];
-    if (missCounted) {
-        hookprof::SubScope sp(hookprof::SCloneMap);
-        v = MapViewsLocked(v, n, tmp, m, caller, kMapViews, false);
-    } else {
-        v = MapViews(c, v, n, tmp, m, caller);
-    }
+    v = missCounted ? MapViewsLocked(v, n, tmp, m, caller, kMapViews, false) : MapViews(c, v, n, tmp, m, caller);
     if (track) TrackPsSrv(s, n, v);
     if (Watching()) ObserveViews(c, Read, m, v, n, caller);
     hookprof::Orig o;
@@ -3046,27 +3041,23 @@ __forceinline void SetSrv(SetSrvFn orig, const char* m, ID3D11DeviceContext* c, 
                           ID3D11ShaderResourceView* const* v, void* caller, hookprof::Kind kind, bool track = false) {
     hookprof::Scope prof(kind);
     const uint32_t fb = g_fastBit.load(std::memory_order_relaxed);
-    if (fb == kFastSlow) [[unlikely]] {
+    if (fb == kFastSlow || hookprof::On()) [[unlikely]] {
         SetSrvSlow(orig, m, c, s, n, v, caller, track, false);
         return;
     }
     if (fb && v && n && n <= kMapMax && c == g_imm && !t_internal) {
-        bool hit = false;
-        {
-            hookprof::SubScope sp(hookprof::SCloneMap);
-            const uint32_t gen = g_contentGen.load(std::memory_order_acquire);
-            UINT i = 0;
-            while (i < n && (!v[i] || ViewSame(v[i], gen, fb))) ++i;
-            hit = (i == n);
-            Bump(hit ? g_viewHits : g_viewMiss);
-        }
-        if (!hit) [[unlikely]] {
+        const uint32_t gen = g_contentGen.load(std::memory_order_acquire);
+        UINT i = 0;
+        while (i < n && (!v[i] || ViewSame(v[i], gen, fb))) ++i;
+        if (i == n) [[likely]] {
+            Bump(g_viewHits);
+        } else {
+            Bump(g_viewMiss);
             SetSrvSlow(orig, m, c, s, n, v, caller, track, true);
             return;
         }
     }
     if (track) TrackPsSrv(s, n, v);
-    hookprof::Orig o;
     orig(c, s, n, v);
 }
 void STDMETHODCALLTYPE D_PSSetSrv(ID3D11DeviceContext* c, UINT s, UINT n, ID3D11ShaderResourceView* const* v) {

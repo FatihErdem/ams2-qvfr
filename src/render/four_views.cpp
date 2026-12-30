@@ -112,6 +112,7 @@ std::unordered_map<void*, Code*> g_shaders;
 std::unordered_map<void*, std::shared_ptr<LayoutCode>> g_layouts;
 std::atomic<uint32_t> g_gen{1};
 std::atomic<uint32_t> g_layoutCount{0};
+std::atomic<uint32_t> g_layoutGen{0};
 size_t g_bytes = 0;
 
 struct Memo {
@@ -584,6 +585,7 @@ void NoteLayout(ID3D11InputLayout* il, const D3D11_INPUT_ELEMENT_DESC* e, UINT n
             g_layouts[il] = std::move(l);
         }
         g_layoutCount = (uint32_t)g_layouts.size();
+        g_layoutGen.fetch_add(1, std::memory_order_release);
     });
 }
 
@@ -653,6 +655,7 @@ bool ReadsCamera(ID3D11VertexShader* vs) {
 }
 
 bool HasLayouts() { return g_layoutCount.load(std::memory_order_acquire) != 0; }
+uint32_t LayoutGen() { return g_layoutGen.load(std::memory_order_acquire); }
 ID3D11InputLayout* Layout(ID3D11InputLayout* il, unsigned views, ID3D11Device* dev, bool& failed) {
     failed = false;
     if (!il || !g_layoutCount.load(std::memory_order_acquire) || views < 2 || views > kViews) return nullptr;

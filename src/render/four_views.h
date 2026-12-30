@@ -79,6 +79,7 @@ void MakeAhead(ID3D11DeviceContext* c);
 // Render thread: the layout to bind for a draw with `views` times its instances; null: `il` needs none. `failed`: it needs
 // one that could not be made.
 bool HasLayouts();  // some layout has per-instance data (cheap)
+uint32_t LayoutGen();  // bumped whenever a layout entry is added or replaced
 ID3D11InputLayout* Layout(ID3D11InputLayout* il, unsigned views, ID3D11Device* dev, bool& failed);
 // The shader reads VS constant buffer 12 (from the bytecode, without making anything).
 bool ReadsCamera(ID3D11VertexShader* vs);

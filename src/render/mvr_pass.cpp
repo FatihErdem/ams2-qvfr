@@ -6384,6 +6384,7 @@ struct FourDraws {
     ID3D11InputLayout *layout = nullptr, *twin = nullptr;  // of this draw: the game's, the one with steps for four views
     ID3D11InputLayout *layoutKey = nullptr, *layoutTwin = nullptr;
     unsigned layoutViews = 0;
+    uint32_t layoutGen = 0;
     bool layoutFailed = false, layoutCached = false;
 };
 FourDraws g_fd;
@@ -7501,11 +7502,13 @@ const char* FourDraw(ID3D11DeviceContext* c, const DrawCall* call) {
             if (d.layout) d.layout->Release();
         }
         const unsigned views = d.pair ? 2u : 4u;
-        if (!d.layoutCached || d.layout != d.layoutKey || views != d.layoutViews) {
+        const uint32_t lgen = fourviews::LayoutGen();
+        if (!d.layoutCached || d.layout != d.layoutKey || views != d.layoutViews || lgen != d.layoutGen) {
             bool failed = false;
             d.layoutTwin = fourviews::Layout(d.layout, views, g_g.dev.Get(), failed);
             d.layoutKey = d.layout;
             d.layoutViews = views;
+            d.layoutGen = lgen;
             d.layoutFailed = failed;
             d.layoutCached = true;
         }
@@ -9057,7 +9060,7 @@ void WithoutKey(ID3D11DeviceContext* c, F&& draw) {
 void STDMETHODCALLTYPE D_DrawIndexedInstanced(ID3D11DeviceContext* c, UINT a, UINT b, UINT d, INT e, UINT f) {
     hookprof::Scope prof(hookprof::KDraw);
     // S2.2: sr_cb's instanced draws come through here when both are in (one hook per function).
-    srcb::OnDraw(c);
+    if (srcb::Active()) srcb::OnDraw(c);
     if (drawprobe::Armed()) drawprobe::OnDraw(c, _ReturnAddress(), "DrawIndexedInstanced", a, b, d, e);
     if (SkipDraw(c)) return;
     DrawCall call;
@@ -9076,7 +9079,7 @@ void STDMETHODCALLTYPE D_DrawIndexedInstanced(ID3D11DeviceContext* c, UINT a, UI
 }
 void STDMETHODCALLTYPE D_DrawInstanced(ID3D11DeviceContext* c, UINT a, UINT b, UINT d, UINT e) {
     hookprof::Scope prof(hookprof::KDraw);
-    srcb::OnDraw(c);  // S2.2
+    if (srcb::Active()) srcb::OnDraw(c);  // S2.2
     if (drawprobe::Armed()) drawprobe::OnDraw(c, _ReturnAddress(), "DrawInstanced", a, b);
     if (SkipDraw(c)) return;
     DrawCall call;
