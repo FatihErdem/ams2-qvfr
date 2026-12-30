@@ -24,6 +24,7 @@
 #include "gpu.h"
 #include "hook_prof.h"
 #include "hooks.h"
+#include "shadows.h"
 #include "shots.h"
 #include "mvr_pass_blit_ps.h"      // kMvrPassBlitPS
 #include "mvr_pass_composite_four_ps.h"
@@ -9063,6 +9064,15 @@ void STDMETHODCALLTYPE D_DrawIndexedInstanced(ID3D11DeviceContext* c, UINT a, UI
     if (srcb::Active()) srcb::OnDraw(c);
     if (drawprobe::Armed()) drawprobe::OnDraw(c, _ReturnAddress(), "DrawIndexedInstanced", a, b, d, e);
     if (SkipDraw(c)) return;
+    const bool shActive = shadows::Active();
+    if (shActive) [[unlikely]] {
+        if (shadows::BeforeDraw(c)) return;
+    }
+    struct ShGuard {
+        ID3D11DeviceContext* c;
+        bool on;
+        ~ShGuard() { if (on) shadows::AfterDraw(c); }
+    } shGuard{c, shActive};
     DrawCall call;
     call.kind = DrawCall::DrawIndexedInstanced;
     call.count = a;
@@ -9082,6 +9092,15 @@ void STDMETHODCALLTYPE D_DrawInstanced(ID3D11DeviceContext* c, UINT a, UINT b, U
     if (srcb::Active()) srcb::OnDraw(c);  // S2.2
     if (drawprobe::Armed()) drawprobe::OnDraw(c, _ReturnAddress(), "DrawInstanced", a, b);
     if (SkipDraw(c)) return;
+    const bool shActive = shadows::Active();
+    if (shActive) [[unlikely]] {
+        if (shadows::BeforeDraw(c)) return;
+    }
+    struct ShGuard {
+        ID3D11DeviceContext* c;
+        bool on;
+        ~ShGuard() { if (on) shadows::AfterDraw(c); }
+    } shGuard{c, shActive};
     DrawCall call;
     call.kind = DrawCall::DrawInstanced;
     call.count = a;

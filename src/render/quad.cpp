@@ -41,6 +41,7 @@
 #include "mvr_vs.h"
 #include "nr.h"
 #include "samplers.h"
+#include "shadows.h"
 #include "shots.h"
 #include "sr_cb.h"
 #include "sr_probe.h"
@@ -593,6 +594,8 @@ struct ProfTask {
     bool liveTrack = false;  // a focus group's CLiveTrackRender (its writes are focus's live track map)
     bool track = false;      // any group's CLiveTrackRender
     mirrors::Task mirror = mirrors::Task::None;
+    bool shadowFinish = false;  // CShadowRenderFinishTask
+    bool phase2 = false;        // CPhase2Render
     char name[48] = "";
     mutable std::atomic<uint64_t> ticks{0}, calls{0};
     mutable std::atomic<uint64_t> gapTicks{0};  // render thread: from the end of its previous task to this one's start
@@ -696,6 +699,7 @@ struct TaskSpans {
 TaskSpans SpansOf(uint8_t* task, const ProfTask* prof) {
     if (!prof || prof->group < OuterL || prof->group > FocusR || !gpu::Enabled()) return {};
     const int g = prof->group - OuterL;
+    if (prof->shadowFinish) return {gpu::Shadows, gpu::Shadows};
     if (prof->track) return {gpu::LtOuterL + g, gpu::LtOuterL + g};
     switch (mvrpass::KindOf(task)) {
     case mvrpass::Kind::Phase1: return {gpu::P1OuterL + g, gpu::P1OuterL + g};
@@ -998,7 +1002,8 @@ void __fastcall RunTask(uint8_t* task) {
     const bool profOn = g_profOn.load(std::memory_order_relaxed);
     const bool mvr = mvrpass::On();
     const bool eyeProbe = eyeconsts::Probing();
-    const ProfTask* prof = profOn || mvr || eyeProbe || g_mirrors.On() ? ProfFind(task) : nullptr;
+    const bool shadowProbe = shadows::Probing() || shadows::Enabled();
+    const ProfTask* prof = profOn || mvr || eyeProbe || g_mirrors.On() || shadowProbe ? ProfFind(task) : nullptr;
     if (prof && prof->mirror != mirrors::Task::None && g_mirrors.Skip(prof->mirror, g_frameNo)) {
         hookprof::Orig o;
         (*(ExecuteFn**)task)[kFinishSlot](task);
@@ -1046,10 +1051,18 @@ void __fastcall RunTask(uint8_t* task) {
     const bool eyeTask = eyeProbe && prof && (prof->group == OuterL || prof->group == OuterR) &&
                          GetCurrentThreadId() == g_renderTid.load(std::memory_order_relaxed);
     if (eyeTask) eyeconsts::TaskBegin(prof->group - OuterL, prof->name);
+    const bool isRenderThread = shadowProbe && prof &&
+                                GetCurrentThreadId() == g_renderTid.load(std::memory_order_relaxed);
+    const bool shFinish = isRenderThread && prof->shadowFinish;
+    const bool shPhase2 = isRenderThread && prof->phase2 && prof->group >= OuterL && prof->group <= FocusR;
+    if (shFinish) shadows::BeginShadowFinish(gpu::Context());
+    if (shPhase2) shadows::BeginPhase2(prof->group - OuterL);
     {
         hookprof::Orig o;
         (*(ExecuteFn**)task)[kExecuteSlot](task);
     }
+    if (shPhase2) shadows::EndPhase2();
+    if (shFinish) shadows::EndShadowFinish(gpu::Context());
     if (eyeTask) eyeconsts::TaskEnd();
     if (liveTrack) clones::LiveTrackTask(false);
     if (map) mvrpass::TaskMapEnd();
@@ -1190,6 +1203,8 @@ void NameTask(ProfTask& e) {
     e.blurRender = !strcmp(e.name, "CPostForwardBlurRender");
     e.track = !strcmp(e.name, "CLiveTrackRender");
     e.liveTrack = e.group >= FocusL && e.track;
+    e.shadowFinish = !strcmp(e.name, "CShadowRenderFinishTask");
+    e.phase2 = !strcmp(e.name, "CPhase2Render");
 }
 // The task's class name from vtable +0x30 (the executor calls it before Execute), under SEH.
 bool TaskClassName(void* task, char* out, size_t n) {
@@ -3160,8 +3175,13 @@ void EarlyFocus(int eye, int og) {
         ok = ExecuteOnly(fBegin, o_beginExec);
     } else if (mvrpass::EarlyBegin(eye, run.projected)) {
         ran = true;
-        ok = ExecuteOnly(fBegin, o_beginExec) && ExecuteOnly(ssao, nullptr) &&
-             (mvrpass::GetEarly() != 1 || ExecuteOnly(phase2, nullptr));
+        ok = ExecuteOnly(fBegin, o_beginExec) && ExecuteOnly(ssao, nullptr);
+        if (ok && mvrpass::GetEarly() == 1) {
+            const bool sh = shadows::Enabled() || shadows::Probing();
+            if (sh) shadows::BeginPhase2(fg - OuterL);
+            ok = ExecuteOnly(phase2, nullptr);
+            if (sh) shadows::EndPhase2();
+        }
     }
     samplers::EndFocusPart(imm);
     clones::EndGroup(imm);
@@ -3217,7 +3237,13 @@ void EarlyRight() {
     QueryPerformanceCounter(&t0);
     if (!mvrpass::RightLightsBegin()) return;
     gpu::SpanBegin(gpu::LitOuterR);
-    bool ok = ExecuteOnly(rBegin, o_beginExec) && ExecuteOnly(ssao, nullptr) && ExecuteOnly(phase2, nullptr);
+    bool ok = ExecuteOnly(rBegin, o_beginExec) && ExecuteOnly(ssao, nullptr);
+    if (ok) {
+        const bool sh = shadows::Enabled() || shadows::Probing();
+        if (sh) shadows::BeginPhase2(OuterR - OuterL);
+        ok = ExecuteOnly(phase2, nullptr);
+        if (sh) shadows::EndPhase2();
+    }
     gpu::SpanEnd(gpu::LitOuterR);
     ok &= ExecuteOnly(lBegin, o_beginExec);
     QueryPerformanceCounter(&t1);
@@ -3897,6 +3923,7 @@ InstallResult Install(const Composer& composer) {
         }
         // Sun effects: the shader creation hook must be in place before the game makes its effect shaders.
         if (g_patched) sunfx::Install();
+    if (g_patched) shadows::Install();
         // The shader patches serve only the MVR passes, which need their engine values.
         const bool mvrReady = hooks::Ready(Module::Mvr);
         if (g_patched && !mvrReady && (Cfg().mvrVsPatch || Cfg().mvrPsPatch || Cfg().mvrGbuffer))
@@ -4053,6 +4080,7 @@ void OnFrameStart(const FrameInputs& in) {
         // DLSS SR: the scene sets only while DLSS runs (setting, hotkey, no failure), else the views' own sizes.
         srprobe::OnFrameStart(gpu::Context());  // S2.1: the probed frame's report, the hotkey
         eyeconsts::OnFrameStart(gpu::Context());
+        shadows::OnFrameStart(gpu::Context());
         srcb::OnFrameStart();
         TurnSrOnLocked();
         if (g_focus.engaged && g_srOn) ApplySrScalesLocked();
@@ -4828,6 +4856,7 @@ void Shutdown() {
     g_on = false;
     srprobe::Shutdown();
     eyeconsts::Shutdown();
+    shadows::Shutdown();
     srcb::Shutdown();
     // The patch goes first: a builder call without the ctor hooks must not see the patched loop.
     Guard("Shutdown", [&] {

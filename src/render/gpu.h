@@ -57,6 +57,7 @@ enum Span {
     O3InL, O3InR, O3MvrL, O3MvrR, O3BackL, O3BackR, O3OutL, O3OutR,
     LtOuterL, LtOuterR, LtFocusL, LtFocusR,  // CLiveTrackRender (outer: with the MVR part; skipped: what replaces it)
     EarlyMapL, EarlyMapR,                    // focus's live track map run early in outer's group
+    Shadows,                                 // CShadowRenderFinishTask
     kSpans
 };
 const char* SpanName(int s);  // "p1 outer L", ...

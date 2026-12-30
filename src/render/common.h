@@ -190,6 +190,16 @@ struct Config {
     // Sampling CPU profiler (cpu_profile.h). Live.
     int cpuProfileKeyMod = VK_RCONTROL;
     int cpuProfileKey = 0;
+    bool shadowProbe = false;
+    int shadowProbeKeyMod = VK_RCONTROL;
+    int shadowProbeKey = 0x76;  // VK_F7
+    bool shadowFilter = false;
+    int shadowFarEvery = 1;        // 1 = every frame (off), 2..4 = update Cascades 2 & 3 every N frames
+    int shadowResScale = 1;        // 0 = auto (2x on MSAA, 1x on DLAA/DLSS), 1 = default, 2 = force 2x (4096x16384)
+    int headlightMaxLights = 0;    // 0 = unlimited (off), >0 = cap unshadowed spotlight draws per view
+    bool headlightCockpitFix = false;
+    int shadowToggleKeyMod = VK_RCONTROL;
+    int shadowToggleKey = 0x77;    // VK_F8: live A/B toggle for all enabled shadow/headlight flags
     float cpuProfileDurationS = 30.0f;
     // [cpu] isolate_main_thread: isolate render thread onto its own physical core via Win32 CPU Sets (live).
     bool cpuIsolateMain = false;

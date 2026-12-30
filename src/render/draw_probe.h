@@ -9,7 +9,7 @@
 
 namespace qvfr::drawprobe {
 
-enum : uint32_t { SrProbe = 1, EyeConsts = 2 };
+enum : uint32_t { SrProbe = 1, EyeConsts = 2, ShadowProbe = 4 };
 inline std::atomic<uint32_t> g_armed{0};  // the modules with a probed frame
 
 inline void Set(uint32_t module, bool on) {

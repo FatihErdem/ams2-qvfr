@@ -22,6 +22,7 @@
 #include "gpu.h"
 #include "mvr_eyes.h"
 #include "mvr_vs.h"
+#include "shadows.h"
 #include "sr_probe.h"
 
 namespace qvfr::eyeconsts {
@@ -1259,6 +1260,7 @@ namespace qvfr::drawprobe {
 void OnDraw(ID3D11DeviceContext* c, void* caller, const char* draw, UINT count, UINT start, UINT firstIndex, INT base) {
     srprobe::OnDraw(c, caller, draw);
     eyeconsts::OnDraw(c, draw, count, start, firstIndex, base);
+    shadows::OnDraw(c, draw, count, start);
 }
 
 }  // namespace qvfr::drawprobe

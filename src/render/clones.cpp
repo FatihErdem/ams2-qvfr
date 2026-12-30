@@ -19,7 +19,8 @@
 #include "hook_prof.h"
 #include "hooks.h"
 #include "mvr_pass.h"
-#include "mvr_ps.h"        // mvrps::kMsDimsSlot
+#include "mvr_ps.h"
+#include "shadows.h"        // mvrps::kMsDimsSlot
 #include "mvr_ps_patch.h"  // dxbc::kMsDimsMagic
 
 #pragma intrinsic(_ReturnAddress)
@@ -3607,7 +3608,7 @@ void STDMETHODCALLTYPE D_RSSetViewports(ID3D11DeviceContext* c, UINT n, const D3
         D3D11_VIEWPORT mapped[kMaxViewports];
         if (!t_internal && n && n <= kMaxViewports && vps) {  // B20 K2 (no clones in: not expected in that layout)
             memcpy(mapped, vps, sizeof(D3D11_VIEWPORT) * n);
-            if (mvrpass::MapViewports(c, n, mapped, _ReturnAddress())) vps = mapped;
+            if (shadows::MapViewports(c, n, mapped) || mvrpass::MapViewports(c, n, mapped, _ReturnAddress())) vps = mapped;
         }
         hookprof::Orig o;
         o_rsVp(c, n, vps);
