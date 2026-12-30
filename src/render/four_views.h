@@ -52,6 +52,7 @@ struct Shader {
     ID3D11DeviceChild* patched = nullptr;  // Ready; not referenced (kept until Release)
     bool camera = false;    // reads VS or PS constant buffer 12: the rows must be of the window it reads
     uint8_t slot[kTextures] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};  // the game's slots of the screen textures it reads
+    uint8_t slotMask = 0;   // bit k set when slot[k] != 0xFF
     // A refused shader of the sun's masks: sunScreenPos is all it reads of the eye, at this float of this buffer.
     bool sun = false;
     uint8_t sunSlot = 0;
@@ -67,6 +68,8 @@ const Shader& Ps(ID3D11PixelShader* ps, ID3D11Device* dev);
 // corner: outer lies in a corner of its slice too (the corner layout of mvr_pass).
 const Shader& PairVs(ID3D11VertexShader* vs, bool corner, ID3D11Device* dev);
 const Shader& PairPs(ID3D11PixelShader* ps, ID3D11Device* dev);
+// Both the four-instance and pair pixel shaders in one lookup.
+void PsAndPair(ID3D11PixelShader* ps, ID3D11Device* dev, bool wantPair, const Shader*& outPs, const Shader*& outPair);
 // Render thread: whether a shader asked for by Vs or Ps for the first time gets the one for an instance per eye in the same
 // go, before its own is Ready; corner as for PairVs.
 void MakePairsToo(bool on, bool corner);

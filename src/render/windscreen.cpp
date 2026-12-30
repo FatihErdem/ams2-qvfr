@@ -17,6 +17,10 @@
 #include "windscreen_dilate_cs.h"  // kWindscreenDilateCS (fxc from shaders/windscreen.hlsl)
 
 namespace qvfr::windscreen {
+
+bool g_curSharp = false;              // the bound pixel shader is the sharpen
+bool g_afterSharpen = false;          // the group's sharpen drew
+
 namespace {
 
 constexpr int kMaxLayerPs = 1024;
@@ -35,11 +39,11 @@ std::atomic<bool> g_layersOn{true};
 std::atomic<int> g_depthSwitch{-1};  // the quad switch "windscreen_depth" over the setting; -1 = the setting
 
 // Render thread, immediate context.
-bool g_curSharp = false;              // the bound pixel shader is the sharpen
+
 bool g_curLayer = false;              // the bound pixel shader is a layer shader (looked up after the sharpen only)
 bool g_curGlass = false;              // ... and a vehicle glass shader
 ID3D11PixelShader* g_curPs = nullptr;  // the bound pixel shader (compared only)
-bool g_afterSharpen = false;          // the group's sharpen drew
+
 ID3D11Resource* g_sharpTarget = nullptr;  // its render target (compared only, no reference)
 
 std::atomic<uint64_t> g_layerSkipped{0}, g_depthBuilds{0},
