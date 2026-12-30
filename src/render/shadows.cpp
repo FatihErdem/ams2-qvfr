@@ -567,7 +567,7 @@ ID3D11PixelShader* GetCockpitTwin(ID3D11Device* dev, LightPsInfo& info) {
                 out.push_back(kSrcImm1);
                 out.push_back(fbits(1.0f / 0.6f));
                 out.push_back(kSrcImm1);
-                out.push_back(fbits(-1.2f / 0.6f));
+                out.push_back(fbits(-1.5f / 0.6f));
                 // True world-space height of light above camera (head-pitch/roll/yaw invariant!):
                 // worldDeltaY = lightViewPos.x * viewI[0].y + lightViewPos.y * viewI[1].y + lightViewPos.z * viewI[2].y
                 // (COMMON_BUFFER2 = cb12, row_major viewI = cb12[4..7])
@@ -646,7 +646,7 @@ ID3D11PixelShader* GetCockpitTwin(ID3D11Device* dev, LightPsInfo& info) {
         info.twinFailed = true;
         return nullptr;
     }
-    Log("Shadows: created cockpit firewall-bleed-fixed twin PS for unshadowed spotlight %s (1.2m..1.8m fade, overhead lights kept, %d outputs)",
+    Log("Shadows: created cockpit firewall-bleed-fixed twin PS for unshadowed spotlight %s (1.5m..2.1m fade, overhead lights kept, %d outputs)",
         info.sum, outputsScaled);
     return info.cockpitTwin.Get();
 }
