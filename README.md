@@ -65,7 +65,7 @@ do not need to change them. VectorXR's other functions do reach AMS2, see [Compa
 The settings app is `x64\qvfr\qvfr_config.exe`. It has these pages:
 
 - **Settings** has quad views on or off, the VR API, eye tracking, Multi-View Rendering (MVR),
-  [frame generation](#frame-generation), tweaks and the debug options. **Tweaks** turns some of the mod's speed-ups
+  [frame generation](#frame-generation), tweaks and the debug options. **Tweaks** turns some of the mod's optimizations
   and image fixes on or off while the game runs. Eye tracking includes the time the focus waits when the
   tracker loses your eyes, a switch that shows your gaze and the focus edges in the game, and the focus position.
 - **Resolution** shows a to-scale preview of the left eye with the pixels the game renders, the presets, every size
