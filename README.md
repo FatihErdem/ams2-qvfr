@@ -31,9 +31,7 @@ You can support the project by testing and sending logs.**
    [Releases](https://github.com/hypeapps/ams2-qvfr/releases/latest).
 2. In Steam, right-click Automobilista 2, then choose **Manage** and **Browse local files**. Steam opens the folder with
    `AMS2.exe`.
-3. Copy `x64\openvr_api.dll` from that folder to a safe place outside the game folder. If you already run AMS2 through
-   your own OpenComposite, that file is your OpenComposite, so keep the copy. See the section
-   [OpenXR or OpenVR](#openxr-or-openvr) below.
+3. Copy `x64\openvr_api.dll` from that folder to a safe place outside the game folder (backup).
 4. Extract the zip into the folder with `AMS2.exe` and confirm overwriting `x64\openvr_api.dll`.
 5. Change the settings in the settings app, `x64\qvfr\qvfr_config.exe`. The mod's files are not code-signed. On the
    first start, Windows SmartScreen may show a warning. Some antivirus programs may flag or quarantine `qvfr_config.exe`
