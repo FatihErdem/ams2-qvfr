@@ -1,6 +1,7 @@
 #include <windows.h>
 
 #include "frame.h"
+#include "cpu_profile.h"
 #include "fps_hud.h"
 
 #include <d3d11.h>
@@ -1214,6 +1215,7 @@ void OnWaitGetPosesEnd(vr::IVRCompositor* real, vr::TrackedDevicePose_t* render,
 
         ProcessFrames(g_proxyFrames);
         HandleHotkey(newest);
+        cpu_profile::PollHotkey();
         PeriodicStats();
         ReloadConfig();
         TestScenarioFrame([](int step, const char* name) {
@@ -1366,6 +1368,7 @@ void OnShutdown() {
         std::lock_guard lock(g_mutex);
         if (g_bench == Bench::Running) FinishRun(true);
         g_seqOn = false;
+        cpu_profile::OnShutdown();
         diag::OnShutdown();
         g_bench = Bench::Idle;
         if (g_sessionCsv) {

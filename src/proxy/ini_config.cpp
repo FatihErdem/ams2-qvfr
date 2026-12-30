@@ -290,6 +290,9 @@ Config ReadConfig(const fs::path& ini) {
     c.eyeConstants = std::clamp(IniInt(ini, L"debug", L"eye_constants", 0), 0, 3600);
     if (c.eyeConstants) Log("Settings: [debug] eye_constants=%d", c.eyeConstants);
     c.hookProfile = IniInt(ini, L"debug", L"hook_profile", 0) != 0;
+    c.cpuProfileKeyMod = IniInt(ini, L"debug", L"cpu_profile_modifier", c.cpuProfileKeyMod);
+    c.cpuProfileKey = IniInt(ini, L"debug", L"cpu_profile_key", c.cpuProfileKey);
+    c.cpuProfileDurationS = std::clamp(IniFloat(ini, L"debug", L"cpu_profile_s", c.cpuProfileDurationS), 2.0f, 120.0f);
     c.framegenInputs = IniInt(ini, L"debug", L"framegen_inputs", 0) != 0;
     c.framegenHead = IniInt(ini, L"debug", L"framegen_head", 1) != 0;
     c.framegenSharp = IniInt(ini, L"debug", L"framegen_sharp", 1) != 0;
@@ -789,6 +792,9 @@ bool ReloadConfig(bool force) {
     c.taskProfile = n.taskProfile;
     c.eyeConstants = n.eyeConstants;
     c.hookProfile = n.hookProfile;
+    c.cpuProfileKeyMod = n.cpuProfileKeyMod;
+    c.cpuProfileKey = n.cpuProfileKey;
+    c.cpuProfileDurationS = n.cpuProfileDurationS;
     c.framegenInputs = n.framegenInputs;
     c.framegenCaptureKey = n.framegenCaptureKey;
     c.clonesMapCache = n.clonesMapCache;
