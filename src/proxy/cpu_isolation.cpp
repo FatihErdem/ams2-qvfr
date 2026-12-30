@@ -16,8 +16,12 @@ namespace qvfr::cpu_isolation {
 namespace {
 
 using FnGetSysCpuSets = BOOL(WINAPI*)(PSYSTEM_CPU_SET_INFORMATION, ULONG, PULONG, HANDLE, ULONG);
+using FnGetCpuSets = BOOL(WINAPI*)(HANDLE, PULONG, ULONG, PULONG);
 using FnSetProcCpuSets = BOOL(WINAPI*)(HANDLE, const ULONG*, ULONG);
 using FnSetThreadCpuSets = BOOL(WINAPI*)(HANDLE, const ULONG*, ULONG);
+
+// Below this many physical cores, one taken from the game's other threads would cost more than it saves.
+constexpr size_t kMinCores = 6;
 
 bool g_lastRequested = false;
 bool g_applied = false;
@@ -26,6 +30,8 @@ bool g_apiReady = false;
 DWORD g_renderTid = 0;
 
 FnGetSysCpuSets g_getSysCpuSets = nullptr;
+FnGetCpuSets g_getProcCpuSets = nullptr;
+FnGetCpuSets g_getThreadCpuSets = nullptr;
 FnSetProcCpuSets g_setProcCpuSets = nullptr;
 FnSetThreadCpuSets g_setThreadCpuSets = nullptr;
 
@@ -35,9 +41,11 @@ bool EnsureApi() {
     HMODULE k32 = GetModuleHandleW(L"kernel32.dll");
     if (!k32) return false;
     g_getSysCpuSets = reinterpret_cast<FnGetSysCpuSets>(GetProcAddress(k32, "GetSystemCpuSetInformation"));
+    g_getProcCpuSets = reinterpret_cast<FnGetCpuSets>(GetProcAddress(k32, "GetProcessDefaultCpuSets"));
+    g_getThreadCpuSets = reinterpret_cast<FnGetCpuSets>(GetProcAddress(k32, "GetThreadSelectedCpuSets"));
     g_setProcCpuSets = reinterpret_cast<FnSetProcCpuSets>(GetProcAddress(k32, "SetProcessDefaultCpuSets"));
     g_setThreadCpuSets = reinterpret_cast<FnSetThreadCpuSets>(GetProcAddress(k32, "SetThreadSelectedCpuSets"));
-    g_apiReady = (g_getSysCpuSets && g_setProcCpuSets && g_setThreadCpuSets);
+    g_apiReady = g_getSysCpuSets && g_getProcCpuSets && g_getThreadCpuSets && g_setProcCpuSets && g_setThreadCpuSets;
     if (!g_apiReady) Log("CPU isolation: Win32 CPU Set APIs not available on this OS");
     return g_apiReady;
 }
@@ -52,8 +60,30 @@ struct PhysCore {
     std::vector<BYTE> logicals;
 };
 
+// The player or the game chose the cores already (Process Lasso, an affinity in the shortcut): CPU sets on the process or
+// the render thread, or an affinity narrower than the system's. Those are never replaced or cleared.
+bool CoresAlreadyChosen() {
+    ULONG procSets = 0, threadSets = 0;
+    g_getProcCpuSets(GetCurrentProcess(), nullptr, 0, &procSets);
+    g_getThreadCpuSets(GetCurrentThread(), nullptr, 0, &threadSets);
+    if (procSets || threadSets) {
+        Log("CPU isolation: left off: the game already has CPU sets (process %lu, render thread %lu), set by the game or "
+            "a tool such as Process Lasso; they stay as they are",
+            procSets, threadSets);
+        return true;
+    }
+    DWORD_PTR procMask = 0, sysMask = 0;
+    if (GetProcessAffinityMask(GetCurrentProcess(), &procMask, &sysMask) && procMask != sysMask) {
+        Log("CPU isolation: left off: the game's affinity (0x%llx of 0x%llx) is limited by the game or a tool such as "
+            "Process Lasso; it stays as it is",
+            static_cast<unsigned long long>(procMask), static_cast<unsigned long long>(sysMask));
+        return true;
+    }
+    return false;
+}
+
 bool ApplyIsolation() {
-    if (!EnsureApi()) return false;
+    if (!EnsureApi() || CoresAlreadyChosen()) return false;
 
     ULONG needed = 0;
     g_getSysCpuSets(nullptr, 0, &needed, GetCurrentProcess(), 0);
@@ -89,12 +119,9 @@ bool ApplyIsolation() {
         offset += info->Size;
     }
 
-    size_t usableCores = 0;
-    for (const auto& [key, pc] : coreMap)
-        if (!pc.parkedOrReserved) ++usableCores;
-
-    if (usableCores < 4) {
-        Log("CPU isolation: skipped (only %zu unparked physical cores detected; need at least 4)", usableCores);
+    // Parked cores count: parking changes from moment to moment, and this is checked once.
+    if (coreMap.size() < kMinCores) {
+        Log("CPU isolation: skipped (%zu physical cores; need at least %zu)", coreMap.size(), kMinCores);
         return false;
     }
 
@@ -119,7 +146,10 @@ bool ApplyIsolation() {
             chosen = &pc;
         }
     }
-    if (!chosen) return false;
+    if (!chosen) {
+        Log("CPU isolation: skipped (every core is parked or reserved)");
+        return false;
+    }
 
     std::vector<ULONG> renderIds = chosen->ids;
     std::vector<ULONG> otherIds;
