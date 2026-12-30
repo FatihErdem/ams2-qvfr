@@ -1148,7 +1148,6 @@ void BindModel(Rml::Context* ctx) {
     hotkey("gaze_hotkey", &Settings::gazeKey, "debug", "gaze_key", kGazeHotkey);
     hotkey("bench_hotkey", &Settings::benchKey, "benchmark", "key", kBenchHotkey);
     hotkey("shot_hotkey", &Settings::shotKey, "quad", "shot_key", kShotHotkey);
-    hotkey("cpu_profile_hotkey", &Settings::cpuProfileKey, "debug", "cpu_profile_key", kCpuProfileHotkey);
     toggle("gaze_overlay", [] { return g.s.overlay; }, [](bool on) { Set("debug", "overlay", on ? "1" : "0"); });
     toggle("warning_box", [] { return g.s.warningBox; }, [](bool on) { Set("log", "warning_box", on ? "1" : "0"); });
     toggle("csv", [] { return g.s.csvAlways; }, [](bool on) { Set("timing", "csv_always", on ? "1" : "0"); });

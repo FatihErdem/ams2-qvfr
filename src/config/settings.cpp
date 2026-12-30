@@ -165,8 +165,6 @@ Settings Read(const IniFile& ini) {
     s.shotKey = ParseInt(ini.GetOr("quad", "shot_key", ""), 0);
     s.benchMod = ParseInt(ini.GetOr("benchmark", "modifier", ""), s.benchMod);
     s.shotMod = ParseInt(ini.GetOr("quad", "shot_modifier", ""), s.shotMod);
-    s.cpuProfileKey = ParseInt(ini.GetOr("debug", "cpu_profile_key", ""), 0);
-    s.cpuProfileMod = ParseInt(ini.GetOr("debug", "cpu_profile_modifier", ""), s.cpuProfileMod);
     return s;
 }
 
@@ -236,6 +234,7 @@ void WriteHotkey(IniFile& ini, const char* sec, const char* key, int vk) {
     static constexpr const char* kTesterKeys[][2] = {
         {"dlaa", "key"},          {"debug", "cull_key"},  {"debug", "clones_key"},      {"debug", "freeze_key"},
         {"debug", "overlay_key"}, {"debug", "outer_key"}, {"debug", "taa_views_key"}, {"debug", "sun_effects_key"},
+        {"debug", "cpu_profile_key"},
     };
     for (const auto& t : kTesterKeys)
         if (vk && ParseInt(ini.GetOr(t[0], t[1], ""), 0) == vk) ini.Set(t[0], t[1], "0");
@@ -258,7 +257,6 @@ std::string ShortcutProblem(const Settings& s, Shortcut which, int modifier, int
         {s.gazeMod, s.gazeKey ? s.gazeKey : kGazeHotkey, "the eye tracking hotkey"},
         {s.shotMod, s.shotKey ? s.shotKey : kShotHotkey, "the screenshot hotkey"},
         {s.benchMod, s.benchKey ? s.benchKey : kBenchHotkey, "the benchmark hotkey"},
-        {s.cpuProfileMod, s.cpuProfileKey ? s.cpuProfileKey : kCpuProfileHotkey, "the CPU profile hotkey"},
     };
     for (const auto& t : taken)
         if (keys::Overlap(modifier, key, t.mod, t.key))

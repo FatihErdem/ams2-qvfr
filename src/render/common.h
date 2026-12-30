@@ -181,7 +181,7 @@ struct Config {
     // The proxy's own CPU time in its D3D11 detours and the task hook, one log line per eye group with the stats
     // (hook_prof.h, mvr_optimizations O1 step 0 diagnostics).
     bool hookProfile = false;
-    // Sampling CPU profiler (cpu_profile.h): 500 Hz background sampler, no FPS drop.
+    // Sampling CPU profiler (cpu_profile.h). Live.
     int cpuProfileKeyMod = VK_RCONTROL;
     int cpuProfileKey = 0;
     float cpuProfileDurationS = 30.0f;

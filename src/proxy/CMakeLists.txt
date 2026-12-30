@@ -108,7 +108,7 @@ add_library(qvfr_proxy SHARED
   panel.rc
 )
 target_link_libraries(qvfr_proxy PRIVATE qvfr_render qvfr_proxy_shaders nvapi nvof openvr_0912 openxr_headers bcrypt version psapi shell32
-                      ole32 windowscodecs gdi32 pdh winmm RmlUi::Core d3dcompiler delayimp dxguid)
+                      ole32 windowscodecs gdi32 pdh RmlUi::Core d3dcompiler delayimp dxguid)
 # The tuning panel's renderer compiles its shaders at run time; the system compiler loads only when the panel opens.
 target_link_options(qvfr_proxy PRIVATE /DELAYLOAD:d3dcompiler_47.dll)
 # The tuning panel saves qvfr.ini with the settings GUI's ini writer (comments and order kept).

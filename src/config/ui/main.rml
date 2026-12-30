@@ -418,15 +418,6 @@
                             <div class="switch"><input type="checkbox" data-checked="bench_hotkey"/><div class="knob"/></div>
                         </div>
                     </div>
-                    <div class="row">
-                        <div class="label">
-                            <div class="name">CPU profile hotkey right Ctrl + {{ cpu_profile_hotkey_key }}</div>
-                            <div class="desc">Samples CPU threads for 30 s at 500 Hz and saves a report in x64\qvfr\logs\</div>
-                        </div>
-                        <div class="control">
-                            <div class="switch"><input type="checkbox" data-checked="cpu_profile_hotkey"/><div class="knob"/></div>
-                        </div>
-                    </div>
                     <div class="note"><span class="note-quiet">Everything else is in qvfr.ini; its comments explain each key</span></div>
                 </div>
             </div>

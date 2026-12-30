@@ -1,7 +1,6 @@
 #include <windows.h>
 
 #include "frame.h"
-#include "cpu_profile.h"
 #include "fps_hud.h"
 
 #include <d3d11.h>
@@ -19,6 +18,7 @@
 #include <vector>
 
 #include "common.h"
+#include "cpu_profile.h"
 #include "ini_config.h"
 #include "diag.h"
 #include "dlaa.h"
@@ -1364,11 +1364,11 @@ void NoteRecommendedSize(uint32_t realW, uint32_t realH, uint32_t returnedW, uin
 }
 
 void OnShutdown() {
+    cpu_profile::OnShutdown();  // waits for its report, so before the lock
     Guarded("frame::OnShutdown", [&] {
         std::lock_guard lock(g_mutex);
         if (g_bench == Bench::Running) FinishRun(true);
         g_seqOn = false;
-        cpu_profile::OnShutdown();
         diag::OnShutdown();
         g_bench = Bench::Idle;
         if (g_sessionCsv) {
