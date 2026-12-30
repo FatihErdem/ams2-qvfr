@@ -25,6 +25,10 @@
 
 namespace qvfr::windscreen {
 
+extern bool g_curSharp;
+extern bool g_afterSharpen;
+__forceinline bool DrawActive() noexcept { return g_curSharp || g_afterSharpen; }
+
 // sun_fx's CreatePixelShader detour: notes the sharpen and the windscreen layer shaders.
 void OnPixelShaderMade(ID3D11PixelShader* ps, const void* code, size_t len);
 // sun_fx's PSSetShader detour, immediate context.

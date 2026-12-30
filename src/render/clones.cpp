@@ -289,8 +289,12 @@ void MapsChanged() {
     g_mapGen.fetch_add(1, std::memory_order_acq_rel);
     g_contentGen.fetch_add(1, std::memory_order_acq_rel);
 }
+void UpdateFastBit();
 // The live mode, the set, the eye or the post phase changed: what a view maps to may differ, the maps did not.
-void StateChanged() { g_mapGen.fetch_add(1, std::memory_order_acq_rel); }
+void StateChanged() {
+    g_mapGen.fetch_add(1, std::memory_order_acq_rel);
+    UpdateFastBit();
+}
 void SetLive(int v) {
     g_live = v;
     StateChanged();
@@ -312,20 +316,21 @@ std::atomic<int> g_mapMode{kMapViews};
 // kMapViews: per view the states (live mode, set, eye, post phase; StateBit) it maps to itself in, valid while the maps
 // keep their contents (g_contentGen). 4-way sets of one cache line, by a Fibonacci hash of the address. Written on the
 // render thread (the immediate context's only user); a view made at an address drops its entry (ViewMade, any thread).
-struct ViewEntry {
-    std::atomic<void*> v{nullptr};
-    uint32_t gen = 0;
-    uint32_t mask = 0;
-};
 constexpr size_t kViewWays = 4, kViewSetBits = 11;
 struct alignas(64) ViewSet {
-    ViewEntry e[kViewWays];
+    std::atomic<void*> v[kViewWays] = {};
+    uint32_t gen[kViewWays] = {};
+    uint32_t mask[kViewWays] = {};
 };
 ViewSet g_views[size_t(1) << kViewSetBits];
 uint32_t g_viewVictim = 0;
-ViewSet& ViewSetOf(const void* v) {
+__forceinline ViewSet& ViewSetOf(const void* v) {
     return g_views[((uintptr_t)v * 0x9E3779B97F4A7C15ull) >> (64 - kViewSetBits)];
 }
+// Precomputed fast-path state bit: 0 = not live and not watching, kFastSlow = watching or non-kMapViews mode,
+// otherwise the current StateBit(). Updated whenever any input state changes.
+constexpr uint32_t kFastSlow = 1u << 31;
+std::atomic<uint32_t> g_fastBit{0};
 // Render thread counters (no locked increments, only that thread writes them); the log takes the difference to its
 // previous reading.
 std::atomic<uint64_t> g_viewHits{0}, g_viewMiss{0}, g_viewChecked{0}, g_viewMismatch{0};
@@ -334,12 +339,20 @@ std::atomic<uint64_t> g_viewsMade{0};  // views the device hooks saw made (any t
 bool g_devHooked = false;
 int g_mismatchLogs = 0;
 uint64_t g_contentSig = 0;  // OnFrameStart: the lists' sizes and the phase as of the latest frame start
-void Bump(std::atomic<uint64_t>& c) { c.store(c.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed); }
+__forceinline void Bump(std::atomic<uint64_t>& c) {
+    c.store(c.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+}
+__forceinline void Bump32(std::atomic<uint32_t>& c) {
+    c.store(c.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+}
 std::atomic<uint32_t> g_psHighGen{0};  // PsHighSlotsGen
 // O1 step 3 (PsView): the views each PS slot of the immediate context got from its latest PSSetShaderResources since
 // the epoch began (after the bind fix: what is really bound), and that epoch. Render thread only.
-ID3D11ShaderResourceView* g_psView[D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT] = {};
-uint32_t g_psViewEpoch[D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT] = {};
+struct PsSlot {
+    ID3D11ShaderResourceView* v = nullptr;
+    uint32_t epoch = 0;
+};
+PsSlot g_psSlot[D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT] = {};
 uint32_t g_psEpoch = 1;
 uint64_t g_psViewReads = 0;  // PsView calls that read the slot back
 constexpr UINT kMapMax = 128;
@@ -1772,6 +1785,7 @@ void PublishArraysLocked() {
         g_scratchList[i].store(nullptr, std::memory_order_relaxed);
     }
     g_arrOn.store(!g_arrs.empty(), std::memory_order_release);
+    UpdateFastBit();
 }
 
 void WriteArrField(ArrRec& a, uint8_t* obj, void* addr, void* old, void* now, bool rt) {
@@ -2341,6 +2355,7 @@ bool PutBackRaw() {
         for (ArrRec& a : g_arrs) RestoreArrFields(a, nullptr, true);
         g_arrOn = false;
         for (auto& p : g_arrList) p.store(nullptr, std::memory_order_relaxed);
+        UpdateFastBit();
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
@@ -2613,39 +2628,57 @@ uint32_t StateBit() {
     return 4u << ((int)g_cur * 4 + (g_swapEye == 1 ? 2 : 0) + (g_post ? 1 : 0));
 }
 
-bool ViewSame(const void* v, uint32_t gen, uint32_t bit) {
-    ViewSet& s = ViewSetOf(v);
-    for (ViewEntry& e : s.e)
-        if (e.v.load(std::memory_order_relaxed) == v) return e.gen == gen && (e.mask & bit);
+void UpdateFastBit() {
+    if (g_watch.load(std::memory_order_relaxed)) {
+        g_fastBit.store(kFastSlow, std::memory_order_relaxed);
+        return;
+    }
+    if (g_live.load(std::memory_order_relaxed) == LiveOff && !g_arrOn.load(std::memory_order_relaxed) &&
+        !g_right.load(std::memory_order_relaxed)) {
+        g_fastBit.store(0, std::memory_order_relaxed);
+        return;
+    }
+    if (g_mapMode.load(std::memory_order_relaxed) != kMapViews) {
+        g_fastBit.store(kFastSlow, std::memory_order_relaxed);
+        return;
+    }
+    g_fastBit.store(StateBit(), std::memory_order_relaxed);
+}
+
+__forceinline bool ViewSame(const void* v, uint32_t gen, uint32_t bit) {
+    const ViewSet& s = ViewSetOf(v);
+    for (size_t i = 0; i < kViewWays; ++i)
+        if (s.v[i].load(std::memory_order_relaxed) == v) return s.gen[i] == gen && (s.mask[i] & bit);
     return false;
 }
 
 // v maps to itself in state `bit` while the maps are at generation gen.
 void ViewNoteSame(void* v, uint32_t gen, uint32_t bit) {
     ViewSet& s = ViewSetOf(v);
-    ViewEntry* e = nullptr;
-    for (ViewEntry& x : s.e)
-        if (x.v.load(std::memory_order_relaxed) == v) e = &x;
-    if (e && e->gen == gen) {
-        e->mask |= bit;
+    int slot = -1;
+    for (int i = 0; i < (int)kViewWays; ++i)
+        if (s.v[i].load(std::memory_order_relaxed) == v) slot = i;
+    if (slot >= 0 && s.gen[slot] == gen) {
+        s.mask[slot] |= bit;
         return;
     }
-    if (!e)
-        for (ViewEntry& x : s.e)
-            if (!e && (!x.v.load(std::memory_order_relaxed) || x.gen != gen)) e = &x;
-    if (!e) e = &s.e[g_viewVictim++ & (kViewWays - 1)];
-    e->v.store(nullptr, std::memory_order_relaxed);
-    e->gen = gen;
-    e->mask = bit;
-    e->v.store(v, std::memory_order_release);
+    if (slot < 0)
+        for (int i = 0; i < (int)kViewWays; ++i)
+            if (slot < 0 && (!s.v[i].load(std::memory_order_relaxed) || s.gen[i] != gen)) slot = i;
+    if (slot < 0) slot = (int)(g_viewVictim++ & (kViewWays - 1));
+    s.v[slot].store(nullptr, std::memory_order_relaxed);
+    s.gen[slot] = gen;
+    s.mask[slot] = bit;
+    s.v[slot].store(v, std::memory_order_release);
 }
 
 // A view was made at v (device hooks, any thread): whatever was cached for a view there before is dropped.
 void ViewMade(void* v) {
     if (!v) return;
-    for (ViewEntry& e : ViewSetOf(v).e) {
+    ViewSet& s = ViewSetOf(v);
+    for (size_t i = 0; i < kViewWays; ++i) {
         void* want = v;
-        e.v.compare_exchange_strong(want, nullptr, std::memory_order_relaxed);
+        s.v[i].compare_exchange_strong(want, nullptr, std::memory_order_relaxed);
     }
     void* want = v;
     g_arrPlain[((uintptr_t)v >> 4) & (kPlainCache - 1)].compare_exchange_strong(want, nullptr,
@@ -2653,39 +2686,10 @@ void ViewMade(void* v) {
     g_viewsMade.fetch_add(1, std::memory_order_relaxed);
 }
 
-// The views to bind: `views` itself, or `tmp` (n entries) with translations.
+// Slow path of MapViews (noinline so SEH Protect stays out of the cache-hit fast path).
 template <class V>
-V* const* MapViews(ID3D11DeviceContext* c, V* const* views, UINT n, V** tmp, const char* method, void* caller) {
-    if (!views || !n || n > kMapMax || !Live(c)) return views;
-    hookprof::SubScope prof(hookprof::SCloneMap);
-    const bool watching = g_watch.load(std::memory_order_relaxed);  // learning and proof (Watching)
-    const int mode = watching ? kMapLocked : g_mapMode.load(std::memory_order_relaxed);
-    bool check = false;  // kMapCheck: a hit, mapped through the lock too
-    if (mode >= kMapViews) {
-        const uint32_t gen = g_contentGen.load(std::memory_order_acquire);
-        const uint32_t bit = StateBit();
-        UINT i = 0;
-        while (i < n && (!views[i] || ViewSame(views[i], gen, bit))) ++i;
-        if (i == n) {
-            Bump(g_viewHits);
-            if (mode != kMapCheck) return views;
-            check = true;
-        } else {
-            Bump(g_viewMiss);
-        }
-    } else if (mode == kMapGen) {
-        const uint32_t gen = g_mapGen.load(std::memory_order_acquire);
-        UINT i = 0;
-        for (; i < n; ++i) {
-            const SameEntry& e = g_same[SameSlot(views[i])];
-            if (views[i] && (e.v != views[i] || e.gen != gen)) break;
-        }
-        if (i == n) {
-            g_sameHits.fetch_add(1, std::memory_order_relaxed);
-            return views;
-        }
-        g_sameMiss.fetch_add(1, std::memory_order_relaxed);
-    }
+__declspec(noinline) V* const* MapViewsLocked(V* const* views, UINT n, V** tmp, const char* method, void* caller,
+                                              int mode, bool check) {
     bool changed = false;
     Protect(method, [&] {
         std::lock_guard lock(g_cm);
@@ -2718,6 +2722,57 @@ V* const* MapViews(ID3D11DeviceContext* c, V* const* views, UINT n, V** tmp, con
         }
     });
     return changed ? tmp : views;
+}
+
+// The views to bind: `views` itself, or `tmp` (n entries) with translations.
+template <class V>
+V* const* MapViews(ID3D11DeviceContext* c, V* const* views, UINT n, V** tmp, const char* method, void* caller) {
+    const uint32_t fb = g_fastBit.load(std::memory_order_relaxed);
+    if (!fb || !views || !n || n > kMapMax) return views;
+    if (fb != kFastSlow) {
+        if (c != g_imm || t_internal) return views;
+        hookprof::SubScope prof(hookprof::SCloneMap);
+        const uint32_t gen = g_contentGen.load(std::memory_order_acquire);
+        UINT i = 0;
+        while (i < n && (!views[i] || ViewSame(views[i], gen, fb))) ++i;
+        if (i == n) [[likely]] {
+            Bump(g_viewHits);
+            return views;
+        }
+        Bump(g_viewMiss);
+        return MapViewsLocked(views, n, tmp, method, caller, kMapViews, false);
+    }
+    if (!Live(c)) return views;
+    hookprof::SubScope prof(hookprof::SCloneMap);
+    const bool watching = g_watch.load(std::memory_order_relaxed);  // learning and proof (Watching)
+    const int mode = watching ? kMapLocked : g_mapMode.load(std::memory_order_relaxed);
+    bool check = false;  // kMapCheck: a hit, mapped through the lock too
+    if (mode >= kMapViews) {
+        const uint32_t gen = g_contentGen.load(std::memory_order_acquire);
+        const uint32_t bit = StateBit();
+        UINT i = 0;
+        while (i < n && (!views[i] || ViewSame(views[i], gen, bit))) ++i;
+        if (i == n) {
+            Bump(g_viewHits);
+            if (mode != kMapCheck) return views;
+            check = true;
+        } else {
+            Bump(g_viewMiss);
+        }
+    } else if (mode == kMapGen) {
+        const uint32_t gen = g_mapGen.load(std::memory_order_acquire);
+        UINT i = 0;
+        for (; i < n; ++i) {
+            const SameEntry& e = g_same[SameSlot(views[i])];
+            if (views[i] && (e.v != views[i] || e.gen != gen)) break;
+        }
+        if (i == n) {
+            g_sameHits.fetch_add(1, std::memory_order_relaxed);
+            return views;
+        }
+        g_sameMiss.fetch_add(1, std::memory_order_relaxed);
+    }
+    return MapViewsLocked(views, n, tmp, method, caller, mode, check);
 }
 
 template <class V>
@@ -2956,24 +3011,58 @@ ClearUavFFn o_clearUavF = nullptr;
 using MipsFn = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, ID3D11ShaderResourceView*);
 MipsFn o_mips = nullptr;
 
-// Each detour first translates (bind fix), then observes what is really bound (learning and proof).
-void SetSrv(SetSrvFn orig, const char* m, ID3D11DeviceContext* c, UINT s, UINT n, ID3D11ShaderResourceView* const* v,
-            void* caller, hookprof::Kind kind, bool track = false) {
-    hookprof::Scope prof(kind);
+__forceinline void TrackPsSrv(UINT s, UINT n, ID3D11ShaderResourceView* const* v) {
+    const uint32_t epoch = g_psEpoch;
+    if (n == 1) {
+        if (s < D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT) g_psSlot[s] = {v ? v[0] : nullptr, epoch};
+        return;
+    }
+    if (s >= D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT) return;
+    const UINT end = std::min(n, D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT - s);
+    if (v) {
+        for (UINT i = 0; i < end; ++i) g_psSlot[s + i] = {v[i], epoch};
+    } else {
+        for (UINT i = 0; i < end; ++i) g_psSlot[s + i] = {nullptr, epoch};
+    }
+}
+
+__declspec(noinline) void SetSrvSlow(SetSrvFn orig, const char* m, ID3D11DeviceContext* c, UINT s, UINT n,
+                                     ID3D11ShaderResourceView* const* v, void* caller, bool track, bool missCounted) {
     ID3D11ShaderResourceView* tmp[kMapMax];
-    v = MapViews(c, v, n, tmp, m, caller);
-    if (track)
-        for (UINT i = 0; i < n && s + i < D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT; ++i) {
-            g_psView[s + i] = v ? v[i] : nullptr;
-            g_psViewEpoch[s + i] = g_psEpoch;
-        }
+    v = missCounted ? MapViewsLocked(v, n, tmp, m, caller, kMapViews, false) : MapViews(c, v, n, tmp, m, caller);
+    if (track) TrackPsSrv(s, n, v);
     if (Watching()) ObserveViews(c, Read, m, v, n, caller);
     hookprof::Orig o;
     orig(c, s, n, v);
 }
+
+// Each detour first translates (bind fix), then observes what is really bound (learning and proof).
+__forceinline void SetSrv(SetSrvFn orig, const char* m, ID3D11DeviceContext* c, UINT s, UINT n,
+                          ID3D11ShaderResourceView* const* v, void* caller, hookprof::Kind kind, bool track = false) {
+    hookprof::Scope prof(kind);
+    const uint32_t fb = g_fastBit.load(std::memory_order_relaxed);
+    if (fb == kFastSlow || hookprof::On()) [[unlikely]] {
+        SetSrvSlow(orig, m, c, s, n, v, caller, track, false);
+        return;
+    }
+    if (fb && v && n && n <= kMapMax && c == g_imm && !t_internal) {
+        const uint32_t gen = g_contentGen.load(std::memory_order_acquire);
+        UINT i = 0;
+        while (i < n && (!v[i] || ViewSame(v[i], gen, fb))) ++i;
+        if (i == n) [[likely]] {
+            Bump(g_viewHits);
+        } else {
+            Bump(g_viewMiss);
+            SetSrvSlow(orig, m, c, s, n, v, caller, track, true);
+            return;
+        }
+    }
+    if (track) TrackPsSrv(s, n, v);
+    orig(c, s, n, v);
+}
 void STDMETHODCALLTYPE D_PSSetSrv(ID3D11DeviceContext* c, UINT s, UINT n, ID3D11ShaderResourceView* const* v) {
     const bool imm = c == g_imm;
-    if (s + n > kPsWatchSlot && imm) g_psHighGen.fetch_add(1, std::memory_order_relaxed);
+    if (s + n > kPsWatchSlot && imm) Bump32(g_psHighGen);
     SetSrv(o_psSrv, "PSSetShaderResources", c, s, n, v, _ReturnAddress(), hookprof::KPsSrv, imm);
 }
 void STDMETHODCALLTYPE D_VSSetSrv(ID3D11DeviceContext* c, UINT s, UINT n, ID3D11ShaderResourceView* const* v) {
@@ -3697,6 +3786,7 @@ void InstallD3DHooks(ID3D11DeviceContext* imm) {
         }
         g_devHooked = dok;
         if (!dok && g_mapMode.load() >= kMapViews) g_mapMode = kMapGen;
+        UpdateFastBit();
         Log("Clones: device view hooks %s (%s)", dok ? "installed" : "INCOMPLETE",
             dok ? "the view cache drops a view's entry when a view is made at its address"
                 : "no view cache: clones_map_cache 2 and 3 work as 1");
@@ -3943,8 +4033,8 @@ bool SwapInLocked(ID3D11DeviceContext* imm, Set set) {
     g_vpSetN = g_vpN;
     if (g_vpN) ApplyViewportsLocked(nullptr, false);
     g_vpActive = true;
-    SetLive(fix ? LiveSwap : LiveOff);
     g_watch = s.proofLeft > 0 && g_d3dHooked;
+    SetLive(fix ? LiveSwap : LiveOff);
     if (set == Outer) MsDimsBindLocked(imm, s.w, s.h);
     return true;
 }
@@ -3979,6 +4069,7 @@ void BeginGroup(ID3D11DeviceContext* imm, Set set, bool viewSize) {
         StateChanged();
         if (g_phase == Learning) {
             g_watch = g_d3dHooked && g_set[g_kind].learned < kLearnGroups;
+            UpdateFastBit();
             return;
         }
         // Clones listed but not in this group: the bind fix sends clones back to their originals.
@@ -3998,8 +4089,8 @@ void EndGroup(ID3D11DeviceContext* imm) {
     Protect("EndGroup", [&] {
         std::lock_guard lock(g_cm);
         g_watch = false;
-        SetLive(LiveOff);
         g_post = false;
+        SetLive(LiveOff);
         g_postVp = false;
         if (!g_inGroup) return;
         g_inGroup = false;
@@ -4082,6 +4173,7 @@ void MarkTaa(ID3D11DeviceContext* imm) {
         std::lock_guard lock(g_cm);
         if (!g_sr || !g_inGroup || g_swapped || g_phase != Learning) return;
         g_post = true;
+        UpdateFastBit();
         ID3D11RenderTargetView* rtv = nullptr;
         imm->OMGetRenderTargets(1, &rtv, nullptr);
         if (!rtv) return;
@@ -4212,6 +4304,7 @@ bool SceneEnd(ID3D11DeviceContext* imm) {
         g_cur = g_kind;  // the group's own kind from here on (the post set or the originals)
         g_watch = false;  // the passes after TAA use the view size: no scene leaks to count
         g_post = true;
+        UpdateFastBit();
         ProofGroupLocked(scene);
         // The kind's post set when it has clones (focus in quad views), else the originals; views of scene clones the
         // recorded passes still hold go to the originals (and on to the post set's clones) until the group ends.
@@ -4766,6 +4859,7 @@ void SetMapCache(int mode) {
     if (mode >= kMapViews && !g_devHooked && g_d3dHooked) mode = kMapGen;
     if (mode == g_mapMode.load()) return;
     g_mapMode = mode;
+    UpdateFastBit();
     static const char* const kNames[] = {"every bind through the lock", "one generation for the maps and the state",
                                          "per view and state, across groups",
                                          "per view and state, each hit checked through the lock"};
@@ -4796,16 +4890,13 @@ uint32_t PsHighSlotsGen() { return g_psHighGen.load(std::memory_order_relaxed); 
 void NewPsViewEpoch() { ++g_psEpoch; }
 ID3D11ShaderResourceView* PsView(ID3D11DeviceContext* c, UINT slot) {
     if (slot >= D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT) return nullptr;
-    if (c == g_imm && g_psViewEpoch[slot] == g_psEpoch) return g_psView[slot];
+    if (c == g_imm && g_psSlot[slot].epoch == g_psEpoch) return g_psSlot[slot].v;
     ID3D11ShaderResourceView* v = nullptr;
     c->PSGetShaderResources(slot, 1, &v);
     if (v) v->Release();  // the context keeps it bound
     ++g_psViewReads;
     hookprof::Count(hookprof::CPsGet);
-    if (c == g_imm) {
-        g_psView[slot] = v;
-        g_psViewEpoch[slot] = g_psEpoch;
-    }
+    if (c == g_imm) g_psSlot[slot] = {v, g_psEpoch};
     return v;
 }
 uint64_t PsViewReads() { return g_psViewReads; }
@@ -4847,6 +4938,7 @@ void Shutdown() {
         g_vpN = g_vpSetN = 0;
         g_bound = nullptr;
         g_eye = g_swapEye = 0;
+        UpdateFastBit();
         g_twinLogs = 0;
         g_arrCallers.clear();
         g_arrLogs = 0;
