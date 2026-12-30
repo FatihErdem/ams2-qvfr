@@ -254,7 +254,7 @@
                     <div class="row">
                         <div class="label">
                             <div class="name">Isolate render thread</div>
-                            <div class="desc">Keeps the game's main graphics work on its own dedicated CPU core so other game tasks don't interrupt it. Can help smooth out stutters. Needs a CPU with at least 6 cores.</div>
+                            <div class="desc">Keeps the game's main graphics work on its own dedicated CPU core so other game tasks don't interrupt it. Can save CPU time on CPUs with many threads. With only 8 threads it can add short CPU spikes instead. Needs at least 6 cores.</div>
                         </div>
                         <div class="control">
                             <div class="switch"><input type="checkbox" data-checked="cpu_isolate"/><div class="knob"/></div>
