@@ -98,6 +98,8 @@
 //                                     and the mip bias test's PSSetSamplers hook (variants per setting and eye group)
 //   --context-hooks                   without SteamVR: the D3D11 context hooks on a WARP device while its multithread
 //                                     protection goes on and off (each call seen once; context_hooks_smoke.cpp)
+//   --cpu-profile                     without SteamVR and without the proxy DLL: the sampling CPU profiler on threads of
+//                                     known work, one of them loading and freeing a DLL (cpu_profile_smoke.cpp)
 //   --protect                         before --clones, --sun-fx, --taa-fix, --samplers, --mvr-ps, --mvr-pass or
 //                                     --mvr-forward: the test runs with that protection on
 //   --ngx-log                         without SteamVR: the NGX log filter on lines from a game session (ngx_log.h)
@@ -200,6 +202,7 @@ int RunNrBridge();   // nr_bridge_smoke.cpp
 int RunSamplers();   // samplers_smoke.cpp
 int RunContextHooks();  // context_hooks_smoke.cpp
 int RunNgxLog();     // samplers_smoke.cpp
+int RunCpuProfile(const std::filesystem::path& home);  // cpu_profile_smoke.cpp
 int RunPanel();      // panel_smoke.cpp
 int RunPerfOverlay();  // perf_overlay_smoke.cpp
 #include "focus_cull.h"
@@ -3760,6 +3763,7 @@ int main(int argc, char** argv) {
     const char* passthroughCase = "";
     bool xrGazeLayersTest = false;
     bool vectorXrSwitchTest = false;
+    bool cpuProfileTest = false;
     bool openxr = false;
     bool noLayer = false;
     bool hookProfile = false;
@@ -3849,6 +3853,7 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--gaze-thread")) return RunGazeThread();
         else if (!strcmp(argv[i], "--cpu-isolation")) return RunCpuIsolation();
         else if (!strcmp(argv[i], "--vectorxr-switch")) vectorXrSwitchTest = true;
+        else if (!strcmp(argv[i], "--cpu-profile")) cpuProfileTest = true;
         else if (!strcmp(argv[i], "--openxr")) openxr = true;
         else if (!strcmp(argv[i], "--openxr-nolayer")) openxr = noLayer = true;
         else if (!strcmp(argv[i], "--center") && i + 2 < argc) {
@@ -3867,6 +3872,7 @@ int main(int argc, char** argv) {
     if (composeTest) return RunCompose();
     if (imageCheckTest) return RunImageCheck(home);
     if (vectorXrSwitchTest) return RunVectorXrSwitch(home);
+    if (cpuProfileTest) return RunCpuProfile(home);
     if (samplersTest) return RunSamplers();
     // --hook-profile with one of the module tests below: the test runs with [debug] hook_profile on (this thread as outer
     // L's group); the detours must have counted and every scope must have closed.

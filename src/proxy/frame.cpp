@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "common.h"
+#include "cpu_profile.h"
 #include "ini_config.h"
 #include "diag.h"
 #include "dlaa.h"
@@ -1215,6 +1216,7 @@ void OnWaitGetPosesEnd(vr::IVRCompositor* real, vr::TrackedDevicePose_t* render,
 
         ProcessFrames(g_proxyFrames);
         HandleHotkey(newest);
+        cpu_profile::PollHotkey();
         PeriodicStats();
         ReloadConfig();
         cpu_isolation::Sync(Cfg().cpuIsolateMain);
@@ -1364,6 +1366,7 @@ void NoteRecommendedSize(uint32_t realW, uint32_t realH, uint32_t returnedW, uin
 }
 
 void OnShutdown() {
+    cpu_profile::OnShutdown();  // waits for its report, so before the lock
     Guarded("frame::OnShutdown", [&] {
         std::lock_guard lock(g_mutex);
         if (g_bench == Bench::Running) FinishRun(true);

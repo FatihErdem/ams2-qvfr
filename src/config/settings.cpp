@@ -235,6 +235,7 @@ void WriteHotkey(IniFile& ini, const char* sec, const char* key, int vk) {
     static constexpr const char* kTesterKeys[][2] = {
         {"dlaa", "key"},          {"debug", "cull_key"},  {"debug", "clones_key"},      {"debug", "freeze_key"},
         {"debug", "overlay_key"}, {"debug", "outer_key"}, {"debug", "taa_views_key"}, {"debug", "sun_effects_key"},
+        {"debug", "cpu_profile_key"},
     };
     for (const auto& t : kTesterKeys)
         if (vk && ParseInt(ini.GetOr(t[0], t[1], ""), 0) == vk) ini.Set(t[0], t[1], "0");

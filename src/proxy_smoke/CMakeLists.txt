@@ -18,6 +18,7 @@ add_executable(qvfr_proxy_smoke main.cpp xr_smoke.cpp gaze_sync_smoke.cpp gaze_t
                ${PROJECT_SOURCE_DIR}/third_party/rmlui-6.3/Backends/RmlUi_Renderer_DX11.cpp ../proxy/panel.rc
                ../proxy/fps_hud.cpp perf_overlay_smoke.cpp ../proxy/perf_wine.cpp perf_wine_smoke.cpp
                resolve_match_smoke.cpp vectorxr_switch_smoke.cpp ../proxy/vectorxr_switch.cpp
+               cpu_profile_smoke.cpp ../proxy/cpu_profile.cpp
                ${PROJECT_SOURCE_DIR}/src/config/ini_file.cpp ${PROJECT_SOURCE_DIR}/src/config/json.cpp)
 target_include_directories(qvfr_proxy_smoke PRIVATE ../proxy ${PROJECT_SOURCE_DIR}/src/config)
 target_link_libraries(qvfr_proxy_smoke PRIVATE qvfr_render qvfr_render_shaders qvfr_proxy_shaders qvfr_dxbc nvapi nvof openvr_0912

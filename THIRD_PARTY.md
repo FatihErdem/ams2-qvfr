@@ -64,7 +64,8 @@ own folder), signed by AMD, unmodified.
 - **Sim-QVFR** by Williem3, https://github.com/Williem3/Sim-QVFR. The AMD FSR backend (`src/render/fsr.*`) and its D3D12
   bridge (`src/render/d3d12_bridge.*`) are ported from it. So are Automatic of 2x frame generation and the
   warp that draws the generated frames (`src/proxy/framegen.*`, `framegen_auto.h`, `framegen_warp.*`,
-  `src/proxy/shaders/framegen_warp.hlsl`), with their tests in `src/proxy_smoke/framegen_smoke.cpp`. PolyForm Noncommercial
+  `src/proxy/shaders/framegen_warp.hlsl`), with their tests in `src/proxy_smoke/framegen_smoke.cpp`, and the
+  sampling CPU profiler (`src/proxy/cpu_profile.*`, its test `src/proxy_smoke/cpu_profile_smoke.cpp`). PolyForm Noncommercial
   License 1.0.0, the same license as the mod's (`LICENSE.md`).
   Required Notice: Copyright (c) 2026 Williem3 (https://github.com/Williem3/Sim-QVFR)
 - **AMD FSR SDK** 2.4.0 by Advanced Micro Devices, https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK (tag
