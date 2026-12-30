@@ -78,25 +78,6 @@ The settings app is `x64\qvfr\qvfr_config.exe`. It has these pages:
 - **Files** checks the mod's files, repairs the mod or turns it off.
 - **Log** shows the last log.
 
-## Sharpening
-
-The mod can sharpen the finished focus image, after DLSS, FSR, TAA or MSAA. Turn it on in the **Sharpening**
-card on the **Resolution** page of the settings app or on the **Sharpening** tab in the headset, then choose its filter
-and strength. It is off by default and changes while you drive.
-
-- **LumaSharpen** sharpens brightness only and is the one to start with.
-- **CAS** is AMD's Contrast Adaptive Sharpening. It sharpens less where the contrast is already high. At high strength it
-  can draw a dotted pattern on fine meshes such as fences.
-- **FXAA2** smooths jagged edges. It also softens fine detail and digits, so it helps least with DLSS or FSR on.
-- **FXAA2 CAS** smooths the edges first and sharpens then.
-- **Strength** is 25% by default.
-
-It replaces the game's **TAA sharpening** and FSR's sharpening in the focus, so nothing is sharpened twice and you do not
-have to change anything in the game. In the periphery both work as before. The mod also sharpens raindrops on the
-windscreen, which the game's own sharpening leaves as they are.
-
-It works with quad views only and leaves the outer view as it is. With Sim-QVFR, use its own **Sharpening** slider instead.
-
 ## OpenXR or OpenVR
 
 Choose the VR API on the **Settings** page of the settings app, or set `[runtime] path` in `qvfr.ini` to `openxr` or
@@ -191,6 +172,25 @@ frames per second, and the headset still gets 72. It is for PCs that cannot hold
   - **2x** always generates them.
 - **NVIDIA optical flow** finds the motion of what the game gives none for, such as fences and the stickers on the
   windscreen. It needs an NVIDIA RTX graphics card. On other cards frame generation runs without it.
+
+## Sharpening
+
+The mod can sharpen the finished focus image, after DLSS, FSR, TAA or MSAA. Turn it on in the **Sharpening**
+card on the **Resolution** page of the settings app or on the **Sharpening** tab in the headset, then choose its filter
+and strength. It is off by default and changes while you drive.
+
+- **LumaSharpen** sharpens brightness only and is the one to start with.
+- **CAS** is AMD's Contrast Adaptive Sharpening. It sharpens less where the contrast is already high. At high strength it
+  can draw a dotted pattern on fine meshes such as fences.
+- **FXAA2** smooths jagged edges. It also softens fine detail and digits, so it helps least with DLSS or FSR on.
+- **FXAA2 CAS** smooths the edges first and sharpens then.
+- **Strength** is 25% by default.
+
+It replaces the game's **TAA sharpening** and FSR's sharpening in the focus, so nothing is sharpened twice and you do not
+have to change anything in the game. In the periphery both work as before. The mod also sharpens raindrops on the
+windscreen, which the game's own sharpening leaves as they are.
+
+It works with quad views only and leaves the outer view as it is. With Sim-QVFR, use its own **Sharpening** slider instead.
 
 ## In the headset overlays
 
