@@ -1176,6 +1176,19 @@ void BindModel(Rml::Context* ctx) {
     toggle("mip_bias", [] { return g.s.mipBias; }, [](bool on) { Set("dlaa", "mip_bias", on ? "1" : "0"); });
     toggle("csv", [] { return g.s.csvAlways; }, [](bool on) { Set("timing", "csv_always", on ? "1" : "0"); });
     toggle("cpu_isolate", [] { return g.s.cpuIsolateMain; }, [](bool on) { Set("cpu", "isolate_main_thread", on ? "1" : "0"); });
+    toggle("shadow_filter", [] { return g.s.shadowFilter; }, [](bool on) {
+        Set("debug", "shadow_filter", on ? "1" : "0");
+        Set("debug", "shadow_res_scale", on ? "0" : "1");
+    });
+    toggle("shadow_far_half", [] { return g.s.shadowFarEvery >= 2; },
+           [](bool on) { Set("debug", "shadow_far_every", on ? "2" : "1"); });
+    toggle("headlight_cockpit_fix", [] { return g.s.headlightCockpitFix; },
+           [](bool on) { Set("debug", "headlight_cockpit_fix", on ? "1" : "0"); });
+    c.BindFunc("headlight_max_lights", [](Rml::Variant& v) { v = g.s.headlightMaxLights; },
+               [](const Rml::Variant& v) {
+                   const int n = std::clamp(v.Get<int>(0), 0, 256);
+                   if (n != g.s.headlightMaxLights) Set("debug", "headlight_max_lights", std::to_string(n));
+               });
     c.BindFunc("hold_tenths", [](Rml::Variant& v) { v = (int)std::lround(g.s.gazeHoldS * 10); },
                [](const Rml::Variant& v) {
                    const int t = (int)std::lround(VarFloat(v));

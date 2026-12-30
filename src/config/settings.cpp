@@ -177,6 +177,10 @@ Settings Read(const IniFile& ini) {
     s.taaFix = on("debug", "taa_views") && on("debug", "taa_motion_fix");
     s.mipBias = on("dlaa", "mip_bias");
     s.cpuIsolateMain = ParseInt(ini.GetOr("cpu", "isolate_main_thread", ""), 0) != 0;
+    s.shadowFilter = ParseInt(ini.GetOr("debug", "shadow_filter", ""), 0) != 0;
+    s.shadowFarEvery = std::clamp(ParseInt(ini.GetOr("debug", "shadow_far_every", ""), 1), 1, 8);
+    s.headlightCockpitFix = ParseInt(ini.GetOr("debug", "headlight_cockpit_fix", ""), 0) != 0;
+    s.headlightMaxLights = std::clamp(ParseInt(ini.GetOr("debug", "headlight_max_lights", ""), 0), 0, 256);
     s.csvAlways = ParseInt(ini.GetOr("timing", "csv_always", ""), 0) != 0;
     s.benchKey = ParseInt(ini.GetOr("benchmark", "key", ""), 0);
     s.shotKey = ParseInt(ini.GetOr("quad", "shot_key", ""), 0);

@@ -19,6 +19,7 @@
         <div class="nav" data-class-active="page == 0" data-event-click="page = 0"><span class="icon"></span><span class="ntext">Settings</span></div>
         <div class="nav" data-class-active="page == 1" data-event-click="page = 1"><span class="icon"></span><span class="ntext">Resolution</span></div>
         <div class="nav" data-class-active="page == 6" data-event-click="page = 6"><span class="icon"></span><span class="ntext">DLSS and FSR</span></div>
+        <div class="nav" data-class-active="page == 7" data-event-click="page = 7"><span class="icon">&#xeb3f;</span><span class="ntext">Lighting</span></div>
         <div class="nav" data-class-active="page == 5" data-event-click="page = 5"><span class="icon"></span><span class="ntext">Overlays</span></div>
         <div class="nav" data-class-active="page == 2" data-event-click="page = 2"><span class="icon"></span><span class="ntext">Status</span></div>
         <div class="nav" data-class-active="page == 3" data-event-click="page = 3"><span class="icon"></span><span class="ntext">Files</span></div>
@@ -71,6 +72,49 @@
         <div class="banner info withbtn" data-if="upd_message != ''">
             <span class="btext">{{ upd_message }}</span>
             <button class="ghost" data-event-click="upd_dismiss()">OK</button>
+        </div>
+
+        <div data-if="page == 7">
+            <div class="phead"><h1>Lighting</h1></div>
+            <div class="card">
+                <div class="chead"><span class="ctitle">Shadows</span><span class="icon">&#xeb3f;</span></div>
+                <div class="cbody">
+                    <div class="row">
+                        <div class="label"><div class="name">Smoother shadows</div><div class="desc">Softens jagged, flickering shadow edges in VR. No performance cost with DLAA/DLSS; sharper shadow maps with MSAA (takes effect on restart for MSAA)</div></div>
+                        <div class="control"><div class="switch"><input type="checkbox" data-checked="shadow_filter"/><div class="knob"/></div></div>
+                    </div>
+                    <div class="row">
+                        <div class="label"><div class="name">Update far shadows every 2nd frame</div><div class="desc">Keeps nearby shadows at full speed while saving GPU time on distant shadows. Switches at once in a running game</div></div>
+                        <div class="control"><div class="switch"><input type="checkbox" data-checked="shadow_far_half"/><div class="knob"/></div></div>
+                    </div>
+                </div>
+            </div>
+            <div class="card">
+                <div class="chead"><span class="ctitle">Night headlights</span><span class="icon">&#xeb3f;</span></div>
+                <div class="cbody">
+                    <div class="row">
+                        <div class="label"><div class="name">Stop headlights shining through the car</div><div class="desc">Blocks headlights behind you from glowing through the seat onto your dash, wheel, and pedals. Overhead track lights and the closest headlights stay normal</div></div>
+                        <div class="control"><div class="switch"><input type="checkbox" data-checked="headlight_cockpit_fix"/><div class="knob"/></div></div>
+                    </div>
+                    <div class="row">
+                        <div class="label"><div class="name">Fewer headlights in the outer view</div><div class="desc">Saves GPU time in busy night races by limiting extra headlights outside the focus area. Where you are looking keeps every headlight</div></div>
+                    </div>
+                    <div class="tiles">
+                        <div class="tile" data-class-on="headlight_max_lights == 0" data-event-click="headlight_max_lights = 0">
+                            <div class="tname">Off</div>
+                            <div class="tdesc">Draw every headlight in both views</div>
+                        </div>
+                        <div class="tile" data-class-on="headlight_max_lights == 48" data-event-click="headlight_max_lights = 48">
+                            <div class="tname">Balanced (48)</div>
+                            <div class="tdesc">Light GPU savings in big night packs</div>
+                        </div>
+                        <div class="tile" data-class-on="headlight_max_lights == 32" data-event-click="headlight_max_lights = 32">
+                            <div class="tname">Performance (32)</div>
+                            <div class="tdesc">More night GPU headroom in the outer view</div>
+                        </div>
+                    </div>
+                </div>
+            </div>
         </div>
 
         <div data-if="page == 5">

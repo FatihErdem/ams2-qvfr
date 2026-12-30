@@ -79,6 +79,10 @@ struct Settings {
     bool mipBias = true;             // [dlaa] mip_bias
     // [cpu]: render-thread core isolation via Win32 CPU Sets (live).
     bool cpuIsolateMain = false;
+    bool shadowFilter = false;
+    int shadowFarEvery = 1;
+    bool headlightCockpitFix = false;
+    int headlightMaxLights = 0;
     // Testers
     bool csvAlways = false;
     int benchKey = 0;
