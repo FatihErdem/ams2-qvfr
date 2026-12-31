@@ -18,6 +18,7 @@ That gives you headroom for higher settings or a steadier frame rate.
 - **NVIDIA DLSS5** neural rendering - rework the light and materials of the image.
 - **Frame generation.** an extra frame between two frames of the game, for PCs that cannot hold the
   headset's refresh rate.
+- **Sharpening**. LumaSharpen, CAS, FXAA2 or FXAA2 CAS post-processing sharpening filters that increases edge contrast.
 - **OpenXR or OpenVR.** Works with SteamVR, Pimax Play, Meta and Varjo Base, and on Linux with Proton.
 - [Sim-QVFR](#sim-qvfr-mod) integration
 
@@ -65,9 +66,7 @@ do not need to change them. VectorXR's other functions do reach AMS2, see [Compa
 The settings app is `x64\qvfr\qvfr_config.exe`. It has these pages:
 
 - **Settings** has quad views on or off, the VR API, eye tracking, Multi-View Rendering (MVR),
-  [frame generation](#frame-generation), tweaks and the debug options. **Tweaks** turns some of the mod's optimizations
-  and image fixes on or off while the game runs. Eye tracking includes the time the focus waits when the
-  tracker loses your eyes, a switch that shows your gaze and the focus edges in the game, and the focus position.
+  [frame generation](#frame-generation), tweaks and the debug options.
 - **Resolution** shows a to-scale preview of the left eye with the pixels the game renders, the presets, every size
   and the [sharpening](#sharpening) of the focus.
 - **DLSS and FSR** has [NVIDIA DLSS](#nvidia-dlaa-and-dlss-super-resolution) or [AMD FSR](#amd-fsr), and
@@ -99,26 +98,17 @@ include the cars and wheels, and the game's depth and camera jitter. It runs DLS
 file, `nvngx_dlss.dll`, comes with the mod in `x64\qvfr\`.
 
 - **Requirements.** You need an NVIDIA RTX graphics card. For other cards, see [AMD FSR](#amd-fsr). In the game's graphics options, turn **TAA on and MSAA off**.
-  Without them, the game keeps its own anti-aliasing.
 - **Turn it on.** Open the **DLSS and FSR** page of the settings app and turn on **DLSS or FSR**. Then restart the game.
-  DLSS is off by default and starts in the DLAA mode.
 - **Mode.** DLAA renders at 100% and does not upscale. It gives calmer edges and a sharper image than the game's TAA.
   With Super Resolution, the game renders fewer pixels and DLSS upscales them to the size of each view. The Super
   Resolution modes are Quality at 67%, Balanced at 58%, Performance at 50% and Ultra performance at 33%. You choose a
   mode under **Focus** for the focus and under **Periphery** for the outer view. With quad views off, you choose one
-  mode for the whole image. In a game started with DLSS, a new mode applies while you drive, with a short hitch. After a
-  start in DLAA, the first upscaling mode takes a moment longer. With quad views off, it needs a game restart instead.
+  mode for the whole image. In a game started with DLSS, a new mode applies while you drive.
 - **Preset.** DLSS has five models: F, J, K, L and M. You choose one for the focus, K by default, and one for the outer
   view, F by default.
 - **Exposure.** DLSS measures the exposure itself, which keeps moving cars free of trails at night. With preset K, lights
   and glowing parts of the cockpit look a little dimmer; preset L keeps them brighter. `[dlaa] exposure_scale` in
   `qvfr.ini` scales the exposure, and values below 1 keep more of the lights' brightness.
-- **Displays and mirrors.** DLSS leaves trails behind changing digits. The mod therefore draws the dashboard displays a
-  second time at the full output size, after DLSS or FSR, so digits stay sharp at every quality level. Mirrors and warning
-  lights take the current frame. This works with and without quad views. In quad views it applies to the focus area; the
-  outer view keeps DLSS there. **Display ghosting fix** under **Tweaks** on the **Settings** page turns it off.
-- **Comparing.** The **Rendering** tab of the settings in the headset (right Ctrl + F2) switches between DLSS and the
-  game's TAA while you drive, in a game started with DLSS.
 - The **Status** page shows whether DLSS ran at the last game start, and if not, why.
 
 ## NVIDIA DLSS5
