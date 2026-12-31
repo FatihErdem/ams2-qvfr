@@ -31,10 +31,9 @@ struct LightPs {
     uint32_t lightPosSlot = 0;
     uint32_t lightPosReg = 0;
     bool hasLightPosReg = false;
-    ComPtr<ID3D11PixelShader> cockpitTwin;      // cockpit fix only (unshadowed)
-    ComPtr<ID3D11PixelShader> specTwin;         // soft-knee specular (+ cockpit fix if unshadowed)
-    bool cockpitFailed = false;
-    bool specFailed = false;
+    // Indexed by (withSpec ? 2 : 0) | (withCockpit ? 1 : 0) so live toggling either flag selects the right twin.
+    ComPtr<ID3D11PixelShader> twin[4];
+    bool twinFailed[4] = {};
 };
 
 std::mutex g_m;
@@ -62,12 +61,13 @@ void UpdateActive() {
 // - withSpec: applies soft-knee compression to o1.xyz (specular) only: o1' = (o1 * 0.40) / (1.0 + o1 * 0.60),
 //   taming harsh blinding headlight reflections on cars ahead and asphalt while keeping diffuse (o0.xyz) at 100%.
 ID3D11PixelShader* BuildTwin(ID3D11Device* dev, LightPs& info, bool withCockpit, bool withSpec) {
-    ComPtr<ID3D11PixelShader>& slot = withSpec ? info.specTwin : info.cockpitTwin;
-    bool& failed = withSpec ? info.specFailed : info.cockpitFailed;
+    if (withCockpit && (!info.hasLightPosReg || info.shadowed)) withCockpit = false;
+    const int idx = (withSpec ? 2 : 0) | (withCockpit ? 1 : 0);
+    if (!idx) return nullptr;
+    ComPtr<ID3D11PixelShader>& slot = info.twin[idx];
+    bool& failed = info.twinFailed[idx];
     if (slot) return slot.Get();
     if (failed || info.bytes.empty()) return nullptr;
-    if (withCockpit && (!info.hasLightPosReg || info.shadowed)) withCockpit = false;
-    if (!withCockpit && !withSpec) return nullptr;
 
     std::vector<dxbc::Chunk> chunks;
     if (!dxbc::Parse(info.bytes.data(), info.bytes.size(), chunks, nullptr)) {
@@ -511,14 +511,15 @@ void BeforeDraw(ID3D11DeviceContext* c) {
         if (it != g_ps.end()) info = it->second;
     }
     if (!info) return;
-    if (info->shadowed && !wantSpec) return;
+    const bool effCockpit = wantCockpit && !info->shadowed && info->hasLightPosReg;
+    const int idx = (wantSpec ? 2 : 0) | (effCockpit ? 1 : 0);
+    if (!idx) return;
 
-    ID3D11PixelShader* twin = wantSpec ? info->specTwin.Get() : info->cockpitTwin.Get();
-    const bool failed = wantSpec ? info->specFailed : info->cockpitFailed;
-    if (!twin && !failed) {
+    ID3D11PixelShader* twin = info->twin[idx].Get();
+    if (!twin && !info->twinFailed[idx]) {
         ComPtr<ID3D11Device> dev;
         c->GetDevice(&dev);
-        if (dev) twin = BuildTwin(dev.Get(), *info, wantCockpit && !info->shadowed, wantSpec);
+        if (dev) twin = BuildTwin(dev.Get(), *info, effCockpit, wantSpec);
     }
     if (twin) {
         if (wantSpec && !g_loggedSpec) {
