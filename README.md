@@ -189,20 +189,16 @@ This panel and the performance overlay below open only on track, in the garage o
 hotkeys do nothing.
 
 #### Mod settings overlay
-**Right Ctrl + F2** opens a panel with the settings that work while the game runs. Changes show at once. To use other
-keys for it or for the performance overlay, click **Change** under **Shortcuts in the game** on the **Overlays**
-page of the settings app and press them, for example left Ctrl + F2. The arrow keys
-choose and change an option. **Save to qvfr.ini** keeps them, and **Restore** takes them back to `qvfr.ini`.
-Drag the panel by its top bar with the mouse to move it. It is back in its place at the next game start. The DLSS and FSR
-options show only with TAA on in the game.
-**Size** under **Settings panel (this panel)** on its **Overlays** tab makes the panel smaller or bigger, from 50% to
-150%. The settings app has the same slider on its **Overlays** page, under **Settings in the headset**.
+**Right Ctrl + F2** opens a panel with the settings that work while the game runs. 
+The arrow keys choose and change an option. **Save to qvfr.ini** keeps them, and **Restore** takes them back to `qvfr.ini`.
+Drag the panel by its top bar with the mouse to move it.
 
 #### Performance overlay
 **Right Ctrl + F3** shows or hides a panel that moves with your head, on both VR APIs. A tile shows the frame rate against
-the headset's refresh rate in green, yellow or red. With frame generation it shows the game's rate and the one you get. The full overlay adds the average and the dropped frames on track since the
-overlay opened (menus, loading and the first seconds on track do not count), the clock, and a GPU and a CPU column with the frame times and a graph of the last frames, the load, the
-GPU's temperature and clock (NVIDIA, or AMD on Linux), video memory, memory, and the load of each processor core with the busiest one's, and the cost of DLSS and DLSS5 when they are on. 
+the headset's refresh rate. The full overlay adds the average and the dropped frames on track since the
+overlay opened (menus, loading do not count), the clock, and a GPU and a CPU column with the frame times and a graph of the last frames, the load, the
+GPU's temperature and clock, video memory, memory, and the load of each processor core with the busiest one's, and the cost of DLSS and DLSS5 when they are on.
+
 The minimal one shows the frame rate and the GPU and CPU frame times, each with a small graph of the last frames.
 
 ## Sim-QVFR mod
