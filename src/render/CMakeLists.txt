@@ -227,6 +227,9 @@ add_library(qvfr_render STATIC
   nr.cpp
   nr_bridge.cpp
   sun_fx.cpp
+  lighting/lighting.cpp
+  lighting/deferred.cpp
+  lighting/probe.cpp
   sky_dither.cpp
   windscreen.cpp
   taa_views.cpp

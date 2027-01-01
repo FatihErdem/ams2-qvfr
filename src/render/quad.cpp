@@ -34,6 +34,7 @@
 #include "hooks.h"
 #include "image_check.h"
 #include "late_queue.h"
+#include "lighting/lighting.h"
 #include "mvr_motion.h"
 #include "mirror_rate.h"
 #include "mvr_pass.h"
@@ -593,6 +594,7 @@ struct ProfTask {
     bool liveTrack = false;  // a focus group's CLiveTrackRender (its writes are focus's live track map)
     bool track = false;      // any group's CLiveTrackRender
     mirrors::Task mirror = mirrors::Task::None;
+    bool phase2 = false;  // CPhase2Render
     char name[48] = "";
     mutable std::atomic<uint64_t> ticks{0}, calls{0};
     mutable std::atomic<uint64_t> gapTicks{0};  // render thread: from the end of its previous task to this one's start
@@ -998,7 +1000,8 @@ void __fastcall RunTask(uint8_t* task) {
     const bool profOn = g_profOn.load(std::memory_order_relaxed);
     const bool mvr = mvrpass::On();
     const bool eyeProbe = eyeconsts::Probing();
-    const ProfTask* prof = profOn || mvr || eyeProbe || g_mirrors.On() ? ProfFind(task) : nullptr;
+    const bool ltOn = lighting::Enabled() || lighting::Probing();
+    const ProfTask* prof = profOn || mvr || eyeProbe || g_mirrors.On() || ltOn ? ProfFind(task) : nullptr;
     if (prof && prof->mirror != mirrors::Task::None && g_mirrors.Skip(prof->mirror, g_frameNo)) {
         hookprof::Orig o;
         (*(ExecuteFn**)task)[kFinishSlot](task);
@@ -1046,10 +1049,13 @@ void __fastcall RunTask(uint8_t* task) {
     const bool eyeTask = eyeProbe && prof && (prof->group == OuterL || prof->group == OuterR) &&
                          GetCurrentThreadId() == g_renderTid.load(std::memory_order_relaxed);
     if (eyeTask) eyeconsts::TaskBegin(prof->group - OuterL, prof->name);
+    const bool ltTask = ltOn && prof && GetCurrentThreadId() == g_renderTid.load(std::memory_order_relaxed);
+    const int ltTok = ltTask ? lighting::BeginTask(prof->name, prof->group, prof->phase2) : -1;
     {
         hookprof::Orig o;
         (*(ExecuteFn**)task)[kExecuteSlot](task);
     }
+    if (ltTask) lighting::EndTask(ltTok);
     if (eyeTask) eyeconsts::TaskEnd();
     if (liveTrack) clones::LiveTrackTask(false);
     if (map) mvrpass::TaskMapEnd();
@@ -1190,6 +1196,7 @@ void NameTask(ProfTask& e) {
     e.blurRender = !strcmp(e.name, "CPostForwardBlurRender");
     e.track = !strcmp(e.name, "CLiveTrackRender");
     e.liveTrack = e.group >= FocusL && e.track;
+    e.phase2 = !strcmp(e.name, "CPhase2Render");
 }
 // The task's class name from vtable +0x30 (the executor calls it before Execute), under SEH.
 bool TaskClassName(void* task, char* out, size_t n) {
@@ -2866,6 +2873,7 @@ void* __fastcall D_BeginExec(void* task, void* b, void* c, void* d) {
             sunfx::BeginGroup(g, 0, 0, 1, 1);
             taaviews::BeginGroup(g);  // outer: only the shot-frame dump
             windscreen::BeginGroup(false);
+            lighting::BeginGroup(g);
             return;
         }
         if (g_firstFocusMs < 0) {
@@ -2882,6 +2890,7 @@ void* __fastcall D_BeginExec(void* task, void* b, void* c, void* d) {
         mvrpass::FocusGroupIn(g - FocusL);
         taaviews::BeginGroup(g);
         windscreen::BeginGroup(true);
+        lighting::BeginGroup(g);
         // The focus window as a part of outer (which covers the whole grid); without the focus projection the
         // group renders outer's view.
         const focus::Geometry& geo = g_focus.geo;
@@ -2898,6 +2907,7 @@ void* __fastcall D_EndExec(void* task, void* b, void* c, void* d) {
     mvrpass::EyeGroupEnd();  // B19: the group's draws are over
     sunfx::EndGroup();  // before CEndEye's copies and the desktop mirror
     windscreen::EndGroup();
+    lighting::EndGroup();
     dlaa::EndGroup();
     samplers::EndGroup();
     t_inEndEye = true;
@@ -3160,8 +3170,18 @@ void EarlyFocus(int eye, int og) {
         ok = ExecuteOnly(fBegin, o_beginExec);
     } else if (mvrpass::EarlyBegin(eye, run.projected)) {
         ran = true;
-        ok = ExecuteOnly(fBegin, o_beginExec) && ExecuteOnly(ssao, nullptr) &&
-             (mvrpass::GetEarly() != 1 || ExecuteOnly(phase2, nullptr));
+        const bool lt = lighting::Enabled() || lighting::Probing();
+        ok = ExecuteOnly(fBegin, o_beginExec);
+        if (ok) {
+            const int ssaoTok = lt ? lighting::BeginTask("CSSAORender", fg, false) : -1;
+            ok = ExecuteOnly(ssao, nullptr);
+            if (lt) lighting::EndTask(ssaoTok);
+        }
+        if (ok && mvrpass::GetEarly() == 1) {
+            const int p2Tok = lt ? lighting::BeginTask("CPhase2Render", fg, true) : -1;
+            ok = ExecuteOnly(phase2, nullptr);
+            if (lt) lighting::EndTask(p2Tok);
+        }
     }
     samplers::EndFocusPart(imm);
     clones::EndGroup(imm);
@@ -3217,7 +3237,18 @@ void EarlyRight() {
     QueryPerformanceCounter(&t0);
     if (!mvrpass::RightLightsBegin()) return;
     gpu::SpanBegin(gpu::LitOuterR);
-    bool ok = ExecuteOnly(rBegin, o_beginExec) && ExecuteOnly(ssao, nullptr) && ExecuteOnly(phase2, nullptr);
+    const bool lt = lighting::Enabled() || lighting::Probing();
+    bool ok = ExecuteOnly(rBegin, o_beginExec);
+    if (ok) {
+        const int ssaoTok = lt ? lighting::BeginTask("CSSAORender", OuterR, false) : -1;
+        ok = ExecuteOnly(ssao, nullptr);
+        if (lt) lighting::EndTask(ssaoTok);
+    }
+    if (ok) {
+        const int p2Tok = lt ? lighting::BeginTask("CPhase2Render", OuterR, true) : -1;
+        ok = ExecuteOnly(phase2, nullptr);
+        if (lt) lighting::EndTask(p2Tok);
+    }
     gpu::SpanEnd(gpu::LitOuterR);
     ok &= ExecuteOnly(lBegin, o_beginExec);
     QueryPerformanceCounter(&t1);
@@ -4053,6 +4084,7 @@ void OnFrameStart(const FrameInputs& in) {
         // DLSS SR: the scene sets only while DLSS runs (setting, hotkey, no failure), else the views' own sizes.
         srprobe::OnFrameStart(gpu::Context());  // S2.1: the probed frame's report, the hotkey
         eyeconsts::OnFrameStart(gpu::Context());
+        lighting::OnFrameStart(gpu::Context());
         srcb::OnFrameStart();
         TurnSrOnLocked();
         if (g_focus.engaged && g_srOn) ApplySrScalesLocked();
@@ -4828,6 +4860,7 @@ void Shutdown() {
     g_on = false;
     srprobe::Shutdown();
     eyeconsts::Shutdown();
+    lighting::Shutdown();
     srcb::Shutdown();
     // The patch goes first: a builder call without the ctor hooks must not see the patched loop.
     Guard("Shutdown", [&] {
