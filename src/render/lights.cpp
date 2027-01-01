@@ -2,11 +2,14 @@
 
 #include <wrl/client.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <thread>
 #include <unordered_map>
 #include <vector>
@@ -25,6 +28,7 @@ namespace {
 using Microsoft::WRL::ComPtr;
 
 struct LightPs {
+    bool mainLight = false;
     bool shadowed = false;
     char sum[40] = "";
     std::vector<uint8_t> bytes;
@@ -50,10 +54,126 @@ ComPtr<ID3D11PixelShader> g_origPs;
 bool g_loggedCockpit = false;
 bool g_loggedSpec = false;
 
+enum class ProbeKind { Task, MainLight, Shadowed, Unshadowed, Other };
+struct ProbeSpan {
+    uint32_t start = UINT32_MAX, end = UINT32_MAX;
+    int group = -1;
+    ProbeKind kind = ProbeKind::Task;
+    char name[48] = "";
+};
+struct Probe {
+    ID3D11DeviceContext* ctx = nullptr;
+    ComPtr<ID3D11Query> disjoint;
+    std::vector<ComPtr<ID3D11Query>> timestamps;
+    std::vector<ProbeSpan> spans;
+    uint32_t used = 0;
+    bool pending = false, incomplete = false;
+    bool cockpit = false, spec = false;
+};
+Probe g_probe;
+std::atomic<bool> g_recording{false};
+bool g_f7WasDown = false;
+int g_probeGroup = -1, g_drawSpan = -1;
+
+uint32_t Stamp() {
+    constexpr uint32_t kMaxTimestamps = 4096;
+    if (g_probe.used == kMaxTimestamps) {
+        g_probe.incomplete = true;
+        return UINT32_MAX;
+    }
+    if (g_probe.used == g_probe.timestamps.size()) {
+        ComPtr<ID3D11Device> dev;
+        g_probe.ctx->GetDevice(&dev);
+        const D3D11_QUERY_DESC desc{D3D11_QUERY_TIMESTAMP, 0};
+        ComPtr<ID3D11Query> query;
+        if (FAILED(dev->CreateQuery(&desc, &query))) {
+            g_probe.incomplete = true;
+            return UINT32_MAX;
+        }
+        g_probe.timestamps.push_back(std::move(query));
+    }
+    const uint32_t i = g_probe.used++;
+    g_probe.ctx->End(g_probe.timestamps[i].Get());
+    return i;
+}
+
+int BeginSpan(ProbeKind kind, int group, const char* name = nullptr) {
+    const uint32_t start = Stamp();
+    if (start == UINT32_MAX) return -1;
+    auto& s = g_probe.spans.emplace_back();
+    s.start = start;
+    s.group = group;
+    s.kind = kind;
+    if (name) snprintf(s.name, sizeof(s.name), "%s", name);
+    return static_cast<int>(g_probe.spans.size() - 1);
+}
+
+void ResolveProbe() {
+    constexpr UINT kNoFlush = D3D11_ASYNC_GETDATA_DONOTFLUSH;
+    D3D11_QUERY_DATA_TIMESTAMP_DISJOINT data{};
+    const HRESULT hr = g_probe.ctx->GetData(g_probe.disjoint.Get(), &data, sizeof(data), kNoFlush);
+    if (hr == S_FALSE) return;
+    if (hr != S_OK || data.Disjoint || !data.Frequency) {
+        Log("Lights probe: GPU timestamps unavailable (hr=0x%08x, disjoint=%d)", (unsigned)hr, (int)data.Disjoint);
+        g_probe.pending = false;
+        return;
+    }
+    std::vector<uint64_t> ts(g_probe.used);
+    for (uint32_t i = 0; i < g_probe.used; ++i) {
+        const HRESULT r = g_probe.ctx->GetData(g_probe.timestamps[i].Get(), &ts[i], sizeof(ts[i]), kNoFlush);
+        if (r == S_FALSE) return;
+        if (r != S_OK) {
+            Log("Lights probe: GPU timestamp read failed (hr=0x%08x)", (unsigned)r);
+            g_probe.pending = false;
+            return;
+        }
+    }
+    struct Total {
+        unsigned count = 0;
+        double ms = 0;
+    };
+    Total eyes[4][6] = {};
+    std::map<std::pair<int, std::string>, Total> tasks;
+    const double toMs = 1000.0 / static_cast<double>(data.Frequency);
+    for (const auto& s : g_probe.spans) {
+        if (s.end >= ts.size() || ts[s.end] < ts[s.start]) continue;
+        const double ms = (ts[s.end] - ts[s.start]) * toMs;
+        int bucket = static_cast<int>(s.kind) + 1;
+        if (s.kind == ProbeKind::Task) {
+            auto& t = tasks[{s.group, s.name}];
+            ++t.count;
+            t.ms += ms;
+            bucket = !strcmp(s.name, "CSSAORender") ? 0 : !strcmp(s.name, "CPhase2Render") ? 1 : -1;
+        }
+        if (bucket >= 0 && s.group >= 0 && s.group < 4) {
+            auto& t = eyes[s.group][bucket];
+            ++t.count;
+            t.ms += ms;
+        }
+    }
+    Log("Lights probe (1 frame, cockpit_light_fix=%d, spec=%s, ts=%u%s):", (int)g_probe.cockpit,
+        g_probe.spec ? "ON" : "OFF", g_probe.used, g_probe.incomplete ? ", incomplete" : "");
+    constexpr const char* kEyes[] = {"OuterL", "OuterR", "FocusL", "FocusR"};
+    for (int i = 0; i < 4; ++i) {
+        const auto& e = eyes[i];
+        Log("  %s: SSAO %.3f ms | Phase2 %.3f ms -> main %u (%.3f ms), shadowed %u (%.3f ms), "
+            "unshadowed %u (%.3f ms), other %u (%.3f ms)",
+            kEyes[i], e[0].ms, e[1].ms, e[2].count, e[2].ms, e[3].count, e[3].ms, e[4].count, e[4].ms, e[5].count, e[5].ms);
+    }
+    std::vector<decltype(tasks)::const_iterator> sorted;
+    for (auto it = tasks.cbegin(); it != tasks.cend(); ++it)
+        if (it->second.ms >= 0.03) sorted.push_back(it);
+    std::stable_sort(sorted.begin(), sorted.end(), [](auto a, auto b) { return a->second.ms > b->second.ms; });
+    Log("Lights probe tasks (GPU time >= 0.03 ms):");
+    for (auto it : sorted)
+        Log("  [g%d] %-38s x%u  %.3f ms", it->first.first, it->first.second.c_str(), it->second.count, it->second.ms);
+    g_probe.pending = false;
+}
+
 void UpdateActive() {
     const bool on = Cfg().cockpitLightFix || g_specOn;
     g_enabled.store(on, std::memory_order_relaxed);
-    g_active.store(on && g_inPhase2, std::memory_order_relaxed);
+    g_active.store((on || Probing()) && g_inPhase2, std::memory_order_relaxed);
 }
 
 // Builds a DXBC-patched twin PS:
@@ -418,7 +538,8 @@ void OnPixelShaderMade(ID3D11PixelShader* ps, const void* code, size_t len) {
     const auto* p = static_cast<const char*>(code);
     bool maybeLight = false;
     for (size_t i = 0; i + 12 <= len; ++i) {
-        if (memcmp(p + i, "lightViewPos", 12) == 0) {
+        if (memcmp(p + i, "lightViewPos", 12) == 0 || memcmp(p + i, "cShadowMatri", 12) == 0 ||
+            memcmp(p + i, "cShadowTrans", 12) == 0) {
             maybeLight = true;
             break;
         }
@@ -431,6 +552,7 @@ void OnPixelShaderMade(ID3D11PixelShader* ps, const void* code, size_t len) {
     bool hasLightViewPos = false;
     bool hasLightColour = false;
     bool readsShadowMat = false;
+    bool hasMainShadow = false;
     uint32_t lightPosSlot = 0;
     uint32_t lightPosAt = 0;
     for (const dxbc::ConstantRead& r : reads) {
@@ -441,17 +563,20 @@ void OnPixelShaderMade(ID3D11PixelShader* ps, const void* code, size_t len) {
         }
         if (r.name == "lightColour") hasLightColour = true;
         if (r.name == "cShadowMatrix" || r.name == "cShadowMatrices") readsShadowMat = true;
+        if (r.name == "cShadowMatrices" || r.name == "cShadowTransitions") hasMainShadow = true;
     }
-    if (!hasLightViewPos || !hasLightColour) return;
+    const bool local = hasLightViewPos && hasLightColour;
+    if (!local && !hasMainShadow) return;
 
     uint32_t s[4];
     memcpy(s, static_cast<const uint8_t*>(code) + 4, sizeof(s));
 
     auto info = std::make_shared<LightPs>();
+    info->mainLight = !local;
     info->shadowed = readsShadowMat;
     snprintf(info->sum, sizeof(info->sum), "%08x-%08x-%08x-%08x", s[0], s[1], s[2], s[3]);
-    info->bytes.assign(static_cast<const uint8_t*>(code), static_cast<const uint8_t*>(code) + len);
-    if ((lightPosAt & 15u) == 0) {
+    if (local) info->bytes.assign(static_cast<const uint8_t*>(code), static_cast<const uint8_t*>(code) + len);
+    if (local && (lightPosAt & 15u) == 0) {
         info->lightPosSlot = lightPosSlot;
         info->lightPosReg = lightPosAt / 16u;
         info->hasLightPosReg = true;
@@ -460,10 +585,58 @@ void OnPixelShaderMade(ID3D11PixelShader* ps, const void* code, size_t len) {
     g_ps[ps] = std::move(info);
 }
 
-void OnFrameStart() {
+void SetSpecular(bool on) {
+    g_specOn = on;
+    UpdateActive();
+}
+
+bool Probing() { return g_recording.load(std::memory_order_relaxed); }
+
+void RequestProbe(ID3D11DeviceContext* imm) {
+    if (!imm || imm->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE || Probing() || g_probe.pending) return;
+    if (imm != g_probe.ctx) g_probe = Probe{};
+    g_probe.ctx = imm;
+    if (!g_probe.disjoint) {
+        ComPtr<ID3D11Device> dev;
+        imm->GetDevice(&dev);
+        const D3D11_QUERY_DESC desc{D3D11_QUERY_TIMESTAMP_DISJOINT, 0};
+        if (FAILED(dev->CreateQuery(&desc, &g_probe.disjoint))) {
+            Log("Lights probe: could not create GPU timestamp queries");
+            return;
+        }
+    }
+    g_probe.used = 0;
+    g_probe.spans.clear();
+    g_probe.incomplete = false;
+    g_probe.cockpit = Cfg().cockpitLightFix;
+    g_probe.spec = g_specOn;
+    imm->Begin(g_probe.disjoint.Get());
+    g_recording.store(true, std::memory_order_relaxed);
+}
+
+int BeginTask(const char* name, int group) {
+    return Probing() ? BeginSpan(ProbeKind::Task, group, name) : -1;
+}
+
+void EndTask(int span) {
+    if (span >= 0 && Probing()) g_probe.spans[span].end = Stamp();
+}
+
+void OnFrameStart(ID3D11DeviceContext* imm) {
+    if (g_probe.ctx && imm != g_probe.ctx) {
+        g_recording.store(false, std::memory_order_relaxed);
+        g_probe = Probe{};
+    }
+    if (Probing()) {
+        g_recording.store(false, std::memory_order_relaxed);
+        imm->End(g_probe.disjoint.Get());
+        g_probe.pending = true;
+    }
+    if (g_probe.pending) ResolveProbe();
+
     const bool f8 = (GetAsyncKeyState(VK_F8) & 0x8000) && (GetAsyncKeyState(VK_RCONTROL) & 0x8000);
     if (f8 && !g_f8WasDown) {
-        g_specOn = !g_specOn;
+        SetSpecular(!g_specOn);
         const bool on = g_specOn;
         std::thread([on] {
             if (on) {
@@ -477,19 +650,28 @@ void OnFrameStart() {
         Log("Lights: headlight specular soft-knee -> %s", on ? "ON" : "OFF");
     }
     g_f8WasDown = f8;
+    const bool f7 = (GetAsyncKeyState(VK_F7) & 0x8000) && (GetAsyncKeyState(VK_RCONTROL) & 0x8000);
+    if (f7 && !g_f7WasDown && !(GetAsyncKeyState(VK_SHIFT) & 0x8000)) {
+        RequestProbe(imm);
+        if (Probing()) std::thread([] { Beep(1400, 60); }).detach();
+    }
+    g_f7WasDown = f7;
     UpdateActive();
 }
 
 bool Enabled() { return g_enabled.load(std::memory_order_relaxed); }
 
-void BeginPhase2() {
+void BeginPhase2(int group) {
     g_phase2Tid.store(GetCurrentThreadId(), std::memory_order_relaxed);
+    g_probeGroup = group;
     g_inPhase2 = true;
     UpdateActive();
 }
 
 void EndPhase2() {
     g_inPhase2 = false;
+    g_probeGroup = -1;
+    g_drawSpan = -1;
     g_phase2Tid.store(0, std::memory_order_relaxed);
     UpdateActive();
 }
@@ -498,19 +680,26 @@ void BeforeDraw(ID3D11DeviceContext* c) {
     if (GetCurrentThreadId() != g_phase2Tid.load(std::memory_order_relaxed) || !g_inPhase2) return;
     const bool wantCockpit = Cfg().cockpitLightFix;
     const bool wantSpec = g_specOn;
-    if (!wantCockpit && !wantSpec) return;
+    const bool probing = Probing() && c == g_probe.ctx && g_probeGroup >= 0;
+    if (!probing && !wantCockpit && !wantSpec) return;
 
     ComPtr<ID3D11PixelShader> ps;
     c->PSGetShader(&ps, nullptr, nullptr);
-    if (!ps) return;
 
     std::shared_ptr<LightPs> info;
-    {
+    if (ps) {
         std::lock_guard lock(g_m);
         auto it = g_ps.find(ps.Get());
         if (it != g_ps.end()) info = it->second;
     }
-    if (!info) return;
+    if (probing) {
+        const ProbeKind kind = !info       ? ProbeKind::Other
+                               : info->mainLight ? ProbeKind::MainLight
+                               : info->shadowed  ? ProbeKind::Shadowed
+                                                  : ProbeKind::Unshadowed;
+        g_drawSpan = BeginSpan(kind, g_probeGroup);
+    }
+    if (!info || info->mainLight) return;
     const bool effCockpit = wantCockpit && !info->shadowed && info->hasLightPosReg;
     const int idx = (wantSpec ? 2 : 0) | (effCockpit ? 1 : 0);
     if (!idx) return;
@@ -537,6 +726,10 @@ void BeforeDraw(ID3D11DeviceContext* c) {
 
 void AfterDraw(ID3D11DeviceContext* c) {
     if (GetCurrentThreadId() != g_phase2Tid.load(std::memory_order_relaxed)) return;
+    if (g_drawSpan >= 0 && c == g_probe.ctx) {
+        EndTask(g_drawSpan);
+        g_drawSpan = -1;
+    }
     if (g_restorePs) {
         g_restorePs = false;
         c->PSSetShader(g_origPs.Get(), nullptr, 0);
@@ -551,6 +744,10 @@ void Shutdown() {
     g_inPhase2 = false;
     g_specOn = true;
     g_f8WasDown = false;
+    g_f7WasDown = false;
+    g_recording.store(false, std::memory_order_relaxed);
+    g_probe = Probe{};
+    g_probeGroup = g_drawSpan = -1;
     g_restorePs = false;
     g_origPs.Reset();
     g_loggedCockpit = false;

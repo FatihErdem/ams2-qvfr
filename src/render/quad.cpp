@@ -1000,7 +1000,8 @@ void __fastcall RunTask(uint8_t* task) {
     const bool profOn = g_profOn.load(std::memory_order_relaxed);
     const bool mvr = mvrpass::On();
     const bool eyeProbe = eyeconsts::Probing();
-    const bool lightsOn = lights::Enabled();
+    const bool lightsProbe = lights::Probing();
+    const bool lightsOn = lights::Enabled() || lightsProbe;
     const ProfTask* prof = profOn || mvr || eyeProbe || g_mirrors.On() || lightsOn ? ProfFind(task) : nullptr;
     if (prof && prof->mirror != mirrors::Task::None && g_mirrors.Skip(prof->mirror, g_frameNo)) {
         hookprof::Orig o;
@@ -1049,14 +1050,16 @@ void __fastcall RunTask(uint8_t* task) {
     const bool eyeTask = eyeProbe && prof && (prof->group == OuterL || prof->group == OuterR) &&
                          GetCurrentThreadId() == g_renderTid.load(std::memory_order_relaxed);
     if (eyeTask) eyeconsts::TaskBegin(prof->group - OuterL, prof->name);
-    const bool ltPhase2 = lightsOn && prof && prof->phase2 && prof->group >= OuterL && prof->group <= FocusR &&
-                          GetCurrentThreadId() == g_renderTid.load(std::memory_order_relaxed);
-    if (ltPhase2) lights::BeginPhase2();
+    const bool ltRender = lightsOn && prof && GetCurrentThreadId() == g_renderTid.load(std::memory_order_relaxed);
+    const int ltTask = ltRender && lightsProbe ? lights::BeginTask(prof->name, prof->group) : -1;
+    const bool ltPhase2 = ltRender && prof->phase2 && prof->group >= OuterL && prof->group <= FocusR;
+    if (ltPhase2) lights::BeginPhase2(prof->group - OuterL);
     {
         hookprof::Orig o;
         (*(ExecuteFn**)task)[kExecuteSlot](task);
     }
     if (ltPhase2) lights::EndPhase2();
+    if (ltTask >= 0) lights::EndTask(ltTask);
     if (eyeTask) eyeconsts::TaskEnd();
     if (liveTrack) clones::LiveTrackTask(false);
     if (map) mvrpass::TaskMapEnd();
@@ -3168,12 +3171,19 @@ void EarlyFocus(int eye, int og) {
         ok = ExecuteOnly(fBegin, o_beginExec);
     } else if (mvrpass::EarlyBegin(eye, run.projected)) {
         ran = true;
-        ok = ExecuteOnly(fBegin, o_beginExec) && ExecuteOnly(ssao, nullptr);
+        ok = ExecuteOnly(fBegin, o_beginExec);
+        if (ok) {
+            const int probeSpan = lights::BeginTask("CSSAORender", fg - OuterL);
+            ok = ExecuteOnly(ssao, nullptr);
+            lights::EndTask(probeSpan);
+        }
         if (ok && mvrpass::GetEarly() == 1) {
-            const bool lt = lights::Enabled();
-            if (lt) lights::BeginPhase2();
+            const int probeSpan = lights::BeginTask("CPhase2Render", fg - OuterL);
+            const bool lt = lights::Enabled() || lights::Probing();
+            if (lt) lights::BeginPhase2(fg - OuterL);
             ok = ExecuteOnly(phase2, nullptr);
             if (lt) lights::EndPhase2();
+            lights::EndTask(probeSpan);
         }
     }
     samplers::EndFocusPart(imm);
@@ -3230,12 +3240,19 @@ void EarlyRight() {
     QueryPerformanceCounter(&t0);
     if (!mvrpass::RightLightsBegin()) return;
     gpu::SpanBegin(gpu::LitOuterR);
-    bool ok = ExecuteOnly(rBegin, o_beginExec) && ExecuteOnly(ssao, nullptr);
+    bool ok = ExecuteOnly(rBegin, o_beginExec);
     if (ok) {
-        const bool lt = lights::Enabled();
-        if (lt) lights::BeginPhase2();
+        const int span = lights::BeginTask("CSSAORender", OuterR - OuterL);
+        ok = ExecuteOnly(ssao, nullptr);
+        lights::EndTask(span);
+    }
+    if (ok) {
+        const int span = lights::BeginTask("CPhase2Render", OuterR - OuterL);
+        const bool lt = lights::Enabled() || lights::Probing();
+        if (lt) lights::BeginPhase2(OuterR - OuterL);
         ok = ExecuteOnly(phase2, nullptr);
         if (lt) lights::EndPhase2();
+        lights::EndTask(span);
     }
     gpu::SpanEnd(gpu::LitOuterR);
     ok &= ExecuteOnly(lBegin, o_beginExec);
@@ -4072,7 +4089,7 @@ void OnFrameStart(const FrameInputs& in) {
         // DLSS SR: the scene sets only while DLSS runs (setting, hotkey, no failure), else the views' own sizes.
         srprobe::OnFrameStart(gpu::Context());  // S2.1: the probed frame's report, the hotkey
         eyeconsts::OnFrameStart(gpu::Context());
-        lights::OnFrameStart();
+        lights::OnFrameStart(gpu::Context());
         srcb::OnFrameStart();
         TurnSrOnLocked();
         if (g_focus.engaged && g_srOn) ApplySrScalesLocked();

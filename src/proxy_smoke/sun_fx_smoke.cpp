@@ -493,7 +493,7 @@ int RunSunFx() {
         float err[6] = {};
         bool px[6] = {};
         unsigned long long focusGiven = 0, missed = 0, leftGiven = 0;
-        bool oneOk = false;
+        bool oneOk = false, probeOk = false;
         if (ok2) {
             const qvfr::sunfx::TestState s0 = qvfr::sunfx::TestGet();
             qvfr::sunfx::SetBonnetFromOuter(true);
@@ -548,15 +548,27 @@ int RunSunFx() {
             oneOk = check(out[0], solid(colors[0]), e1) && oneOk;
             leftGiven = qvfr::sunfx::TestGet().bonnetLeft - s1.bonnetLeft;
             oneOk = oneOk && leftGiven == 4;
-            bonnetOk = bonnetOk && oneOk && restored;
+
+            const float zero[3] = {};
+            qvfr::sunfx::SetBonnetProbe(true);
+            paintGroup(0, 0, paint);
+            probeOk = check(out[0], solid(zero), e1);
+            paintGroup(2, 2, paint);  // suppress the image even if it was replaced with outer's
+            probeOk = check(out[2], solid(zero), e1) && probeOk;
+            paintGroup(2, 2, decoy);
+            probeOk = check(out[2], solid(colors[2]), e1) && probeOk;
+            qvfr::sunfx::SetBonnetProbe(false);
+            paintGroup(2, 2, paint);
+            probeOk = check(out[2], solid(colors[0]), e1) && probeOk;
+            bonnetOk = bonnetOk && oneOk && restored && probeOk;
         }
         snprintf(bonnetText, sizeof(bonnetText),
                  "car paint shaders recognised %llu of 1 (decoy not), focus L / R got outer L / R's image %d / %d "
                  "(max %.4f / %.4f), decoy kept its own %d, frame without outer's kept the game's %d, off %d, game's "
                  "view back %d, focus draws given %llu, missed %llu, one image for both eyes %d (outer L draws given "
-                 "%llu)",
+                 "%llu), paint probe %d",
                  paintMade, px[0], px[1], err[0], err[1], px[2], px[3], px[4], restored, focusGiven, missed, oneOk,
-                 leftGiven);
+                 leftGiven, probeOk);
         for (IUnknown* u : {(IUnknown*)paint, (IUnknown*)decoy, (IUnknown*)paintCb})
             if (u) u->Release();
         for (int i = 0; i < 3; ++i) {

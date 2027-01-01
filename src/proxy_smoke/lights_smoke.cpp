@@ -14,6 +14,9 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
+#include <iterator>
+#include <string>
 #include <thread>
 
 #include "common.h"
@@ -82,9 +85,15 @@ cbuffer CommonBuf2 : register(b12) {
     float4 cb12Pad[4];
     float4 viewI[4];
 };
-float4 main(float4 pos : SV_Position, float4 v1 : TEXCOORD0, float4 v2 : TEXCOORD1) : SV_Target0 {
-    float nd = v2.x / v2.w;
-    return float4(lightColour.rgb + 0.0 * (lightViewPos.x + cShadowMatrix[0].x + viewI[0].x + nd), 1.0);
+struct PSOut {
+    float4 o0 : SV_Target0;
+    float4 o1 : SV_Target1;
+};
+PSOut main(float4 pos : SV_Position, float4 v1 : TEXCOORD0, float4 v2 : TEXCOORD1) {
+    float k = saturate(1.0 + 1e-6 * (lightViewPos.x + cShadowMatrix[0].x + viewI[0].x + v2.x / v2.w));
+    PSOut o;
+    o.o0 = o.o1 = float4(lightColour.rgb * k, 1.0);
+    return o;
 }
 )";
 
@@ -147,19 +156,20 @@ int RunCockpitLights() {
           "create shadowed light PS");
 
     qvfr::lights::Shutdown();
+    qvfr::lights::SetSpecular(false);
     qvfr::lights::OnPixelShaderMade(unshPs.Get(), unshBlob->GetBufferPointer(), unshBlob->GetBufferSize());
     qvfr::lights::OnPixelShaderMade(shadPs.Get(), shadBlob->GetBufferPointer(), shadBlob->GetBufferSize());
 
     // 1. Disabled config leaves Active() false.
     qvfr::WritableCfg().cockpitLightFix = false;
-    qvfr::lights::OnFrameStart();
+    qvfr::lights::OnFrameStart(ctx.Get());
     qvfr::lights::BeginPhase2();
     check(!qvfr::lights::Active(), "disabled: lights::Active() is false");
     qvfr::lights::EndPhase2();
 
     // 2. Enabled: swaps unshadowed PS to patched twin and restores on AfterDraw.
     qvfr::WritableCfg().cockpitLightFix = true;
-    qvfr::lights::OnFrameStart();
+    qvfr::lights::OnFrameStart(ctx.Get());
     qvfr::lights::BeginPhase2();
     check(qvfr::lights::Active(), "enabled in Phase2: lights::Active() is true");
 
@@ -302,6 +312,54 @@ int RunCockpitLights() {
           "cockpit depth 1.0 m + overhead lamp (worldY=+4 m, 45 deg pitched head) -> 100% preserved");
 
     qvfr::lights::EndPhase2();
+
+    qvfr::WritableCfg().cockpitLightFix = false;
+    qvfr::lights::SetSpecular(true);
+    qvfr::lights::BeginPhase2();
+    ctx->PSSetShader(shadPs.Get(), nullptr, 0);
+    qvfr::lights::BeforeDraw(ctx.Get());
+    ComPtr<ID3D11PixelShader> specTwin;
+    ctx->PSGetShader(&specTwin, nullptr, nullptr);
+    check(specTwin && specTwin.Get() != shadPs.Get(), "specular can patch a shadowed light with the cockpit fix off");
+    qvfr::lights::AfterDraw(ctx.Get());
+    qvfr::lights::EndPhase2();
+    qvfr::lights::SetSpecular(false);
+    qvfr::lights::OnFrameStart(ctx.Get());
+    qvfr::lights::RequestProbe(ctx.Get());
+    const int phase2 = qvfr::lights::BeginTask("CPhase2Render", 0);
+    qvfr::lights::BeginPhase2(0);
+    check(phase2 >= 0 && qvfr::lights::Active(), "GPU probe records even with both image fixes off");
+    for (ID3D11PixelShader* ps : {unshPs.Get(), shadPs.Get()}) {
+        ctx->PSSetShader(ps, nullptr, 0);
+        qvfr::lights::BeforeDraw(ctx.Get());
+        ComPtr<ID3D11PixelShader> bound;
+        ctx->PSGetShader(&bound, nullptr, nullptr);
+        check(bound.Get() == ps, "timing the light leaves its shader unchanged");
+        ctx->Draw(3, 0);
+        qvfr::lights::AfterDraw(ctx.Get());
+    }
+    qvfr::lights::EndPhase2();
+    qvfr::lights::EndTask(phase2);
+    qvfr::lights::OnFrameStart(ctx.Get());
+    ctx->Flush();
+    const auto logFile = qvfr::LogFile();
+    bool categories = false;
+    for (int i = 0; i < 1000; ++i) {
+        std::ifstream f(logFile, std::ios::binary);
+        const std::string log((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+        if (const size_t report = log.rfind("Lights probe (1 frame"); report != std::string::npos) {
+            const size_t outer = log.find("OuterL: SSAO", report);
+            if (outer != std::string::npos) {
+                const auto line = log.substr(outer, log.find('\n', outer) - outer);
+                categories = line.find(", shadowed 1 ") != std::string::npos &&
+                             line.find(", unshadowed 1 ") != std::string::npos;
+            }
+            break;
+        }
+        Sleep(1);
+        qvfr::lights::OnFrameStart(ctx.Get());
+    }
+    check(!qvfr::lights::Probing() && categories, "GPU readback reports both local-light categories");
     qvfr::lights::Shutdown();
     printf("cockpit-lights smoke: %s (%d failures)\n", failures ? "FAIL" : "PASS", failures);
     return failures ? 1 : 0;

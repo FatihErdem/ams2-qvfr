@@ -266,6 +266,8 @@ Stats g_st, g_total;
 // Bonnet reflection: the view outer of each eye bound for its car paint in the frame g_bonnetFrame (referenced).
 bool g_bonnetOn = true;
 bool g_bonnetOne = false;  // SetBonnetOneImage
+bool g_bonnetProbe = false, g_bonnetProbeKeyDown = false, g_bonnetProbeLogged = false;
+unsigned g_bonnetProbeDraws = 0;
 ID3D11ShaderResourceView* g_bonnetSrv[2] = {};
 uint64_t g_bonnetFrame[2] = {};
 uint64_t g_frameNo = 0;
@@ -876,6 +878,26 @@ int DirtBefore(ID3D11DeviceContext* c, ID3D11ShaderResourceView** keep) {
     return bound;
 }
 
+int BonnetProbeBefore(ID3D11DeviceContext* c, ID3D11ShaderResourceView** keep) {
+    if (g_curKind != KindBonnet || c != g_imm.load(std::memory_order_relaxed) || !g_bonnetProbe || g_dead ||
+        g_group.load(std::memory_order_relaxed) < 0)
+        return -1;
+    int image = BonnetBefore(c, keep);
+    Protect("BonnetProbe", [&] {
+        const UINT slot = g_curArg;
+        if (image < 0) {
+            c->PSGetShaderResources(slot, 1, keep);
+            if (!*keep) return;
+            image = static_cast<int>(slot);
+        }
+        ID3D11ShaderResourceView* none = nullptr;
+        clones::RawScope raw;
+        c->PSSetShaderResources(slot, 1, &none);
+        ++g_bonnetProbeDraws;
+    });
+    return image;
+}
+
 // A draw about to be forwarded whose image comes from outer: the slot bound, or -1.
 int ImageBefore(ID3D11DeviceContext* c, ID3D11ShaderResourceView** keep) {
     if (g_curKind == KindBonnet) return BonnetBefore(c, keep);
@@ -994,6 +1016,9 @@ __forceinline void DrawIndexedBody(ID3D11DeviceContext* c, UINT count, UINT star
     call.count = count;
     call.start = start;
     call.base = base;
+    ID3D11ShaderResourceView* probeKeep = nullptr;
+    // MVR copies inputs to its other views in BeforeDraw, so unbind the image first.
+    const int probe = BonnetProbeBefore(c, &probeKeep);
     const bool mvr = mvrpass::BeforeDraw(c, &call);
     if (const uint32_t slot = displayredraw::MeshSlot(count, start, base); displayredraw::Look(slot)) {
         IndexedArgs args{c, count, start, base};
@@ -1004,7 +1029,7 @@ __forceinline void DrawIndexedBody(ID3D11DeviceContext* c, UINT count, UINT star
     if (Active(c, g) && NeedsOnDraw(g)) [[unlikely]] a = RunOnDrawIndexed(c, g, count, start, base);
     if (a == Forward) {
         ID3D11ShaderResourceView* keep = nullptr;
-        const int image = ImageBefore(c, &keep);
+        const int image = probe < 0 ? ImageBefore(c, &keep) : -1;
         {
             hookprof::Orig o;
             if (!mvrpass::DrawViews(c, true, count, start, base)) o_drawIndexed(c, count, start, base);
@@ -1012,6 +1037,7 @@ __forceinline void DrawIndexedBody(ID3D11DeviceContext* c, UINT count, UINT star
         if (image >= 0) ImageAfter(c, image, keep);
     }
     if (mvr) mvrpass::AfterDraw(c);
+    if (probe >= 0) ImageAfter(c, probe, probeKeep);
     if (taaFix) taaviews::AfterDraw(c);
 }
 
@@ -1074,13 +1100,15 @@ __forceinline void DrawBody(ID3D11DeviceContext* c, UINT count, UINT start) {
     call.kind = mvrpass::DrawCall::Draw;
     call.count = count;
     call.start = start;
+    ID3D11ShaderResourceView* probeKeep = nullptr;
+    const int probe = BonnetProbeBefore(c, &probeKeep);
     const bool mvr = mvrpass::BeforeDraw(c, &call);
     int g = -1;
     Action a = Forward;
     if (Active(c, g) && NeedsOnDraw(g)) [[unlikely]] a = RunOnDraw(c, g, count, start);
     if (a == Forward) {
         ID3D11ShaderResourceView* keep = nullptr;
-        const int image = ImageBefore(c, &keep);
+        const int image = probe < 0 ? ImageBefore(c, &keep) : -1;
         {
             hookprof::Orig o;
             if (!mvrpass::DrawViews(c, false, count, start, 0)) o_draw(c, count, start);
@@ -1088,6 +1116,7 @@ __forceinline void DrawBody(ID3D11DeviceContext* c, UINT count, UINT start) {
         if (image >= 0) ImageAfter(c, image, keep);
     }
     if (mvr) mvrpass::AfterDraw(c);
+    if (probe >= 0) ImageAfter(c, probe, probeKeep);
     if (taaFix) taaviews::AfterDraw(c);
 }
 
@@ -1251,6 +1280,18 @@ bool SetDrawReplace(DrawReplaceFn replace, InsideFn inside) {
 
 void OnFrameStart(ID3D11DeviceContext* ctx, bool enabled) {
     Protect("OnFrameStart", [&] {
+        if (g_bonnetProbeDraws && !g_bonnetProbeLogged) {
+            Log("Paint probe: bypassed the scene-image reflection on %u car-paint draws in one frame",
+                g_bonnetProbeDraws);
+            g_bonnetProbeLogged = true;
+        }
+        g_bonnetProbeDraws = 0;
+        if (ctx && !g_testing) {
+            const bool down = (GetAsyncKeyState(VK_RCONTROL) & 0x8000) && (GetAsyncKeyState(VK_SHIFT) & 0x8000) &&
+                              (GetAsyncKeyState(VK_F7) & 0x8000);
+            if (down && !g_bonnetProbeKeyDown) SetBonnetProbe(!g_bonnetProbe);
+            g_bonnetProbeKeyDown = down;
+        }
         const uint32_t gen = gpu::Generation();
         if (gen != g_gen && !g_testing) {
             g_gen = gen;
@@ -1325,6 +1366,14 @@ void SetBonnetFromOuter(bool on) {
     Log("Sun effects: bonnet reflection of the focus views from outer %s", on ? "on" : "off");
 }
 
+void SetBonnetProbe(bool on) {
+    if (on == g_bonnetProbe) return;
+    g_bonnetProbe = on;
+    g_bonnetProbeDraws = 0;
+    g_bonnetProbeLogged = false;
+    Log("Paint probe: car-paint scene-image reflection %s", on ? "BYPASSED" : "NORMAL");
+}
+
 void OnSetTargets(ID3D11DeviceContext* c, UINT n, ID3D11RenderTargetView* const* rtv) {
     if (c != g_imm.load(std::memory_order_relaxed)) return;
     g_curRt0 = n && rtv ? rtv[0] : nullptr;
@@ -1357,6 +1406,8 @@ void LogStats(bool totals) {
 
 void Shutdown() {
     Protect("Shutdown", [&] {
+        SetBonnetProbe(false);
+        g_bonnetProbeKeyDown = false;
         g_group = -1;
         g_enabled = false;
         g_imm = nullptr;

@@ -13,10 +13,16 @@ __forceinline bool Active() noexcept { return g_active.load(std::memory_order_re
 // Any thread, from sun_fx's CreatePixelShader detour: notes unshadowed deferred-light pixel shaders.
 void OnPixelShaderMade(ID3D11PixelShader* ps, const void* code, size_t len);
 // Render thread, frame start: refreshes enabled state from live config.
-void OnFrameStart();
+void OnFrameStart(ID3D11DeviceContext* imm);
+void SetSpecular(bool on);
+// Render thread, one-frame GPU timing diagnostic.
+void RequestProbe(ID3D11DeviceContext* imm);
+bool Probing();
+int BeginTask(const char* name, int group);
+void EndTask(int span);
 // Render thread, around CPhase2Render (all 4 views, including EarlyFocus/EarlyRight).
 bool Enabled();
-void BeginPhase2();
+void BeginPhase2(int group = -1);
 void EndPhase2();
 // Render thread, before/after a draw while Active() is true.
 void BeforeDraw(ID3D11DeviceContext* c);

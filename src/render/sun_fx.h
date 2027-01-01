@@ -87,6 +87,8 @@ void Shutdown();             // VR_Shutdown: D3D11 objects released (hooks stay)
 // it). The shaders are recognised by their reflection data at CreatePixelShader. Quad sets it every frame from
 // [debug] bonnet_from_outer (live).
 void SetBonnetFromOuter(bool on);
+// Render-thread diagnostic: temporarily substitute zero for the car paint's scene-image input.
+void SetBonnetProbe(bool on);
 // With SetBonnetFromOuter on: every view's car paint reads the right eye's image. The shaders take the middle of the
 // image for straight ahead, which it is not in the off-centre projections of VR, and each eye is off to its own side:
 // the same spot of the paint then shows parts of the scene far apart in the two eyes (about 13 degrees with eye
