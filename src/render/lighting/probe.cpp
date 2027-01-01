@@ -160,10 +160,12 @@ bool StartsWith(const char* s, const char* prefix) {
     return s && strncmp(s, prefix, strlen(prefix)) == 0;
 }
 
-bool IsKnownGeometryTask(const char* name) {
-    return StartsWith(name, "CPhase1") || StartsWith(name, "CPhase2") || StartsWith(name, "CPhase3") ||
-           StartsWith(name, "CForward") || StartsWith(name, "CShadow") || StartsWith(name, "CLiveTrack") ||
-           StartsWith(name, "CHUDMirror") || StartsWith(name, "CFinishDynEnvMap");
+bool IsPostProcessTask(const char* name) {
+    return strcmp(name, "CHDRProcessing") == 0 || strcmp(name, "CPostForwardBlurRender") == 0 ||
+           strcmp(name, "CCaptureBonnetReflection") == 0 || strcmp(name, "CAAProcessing") == 0 ||
+           strcmp(name, "CRenderDistortions") == 0 || strcmp(name, "CRenderDOF") == 0 ||
+           strcmp(name, "CRenderFullScreenBlur") == 0 || strcmp(name, "CPostProcessingFilter") == 0 ||
+           strcmp(name, "CEndEye") == 0 || StartsWith(name, "CToneMap") || StartsWith(name, "CBloom");
 }
 
 std::shared_ptr<const ShaderEntry> LookupShader(ID3D11PixelShader* ps) {
@@ -413,8 +415,8 @@ void WriteReportAndDumps(bool haveTiming, const std::vector<uint64_t>& ts, doubl
 
     // 4. Cubemap / reflection shaders in CFinishDynEnvMapRender & CPhase3Render
     fprintf(f, "\n=== 4. ENVMAP & CPhase3Render CUBEMAP SHADERS ===\n");
-    size_t cubeDumped = 0;
     auto inspectPool = [&](const std::unordered_set<ID3D11PixelShader*>& pool, const char* cat) {
+        size_t cubeDumped = 0;
         for (ID3D11PixelShader* ps : pool) {
             if (cubeDumped >= kMaxCubeShaders) break;
             const auto se = LookupShader(ps);
@@ -607,9 +609,7 @@ int BeginTask(const char* name, int group, bool isPhase2) {
     ts.isPhase2 = isPhase2;
     ts.isSsao = strcmp(name, "CSSAORender") == 0;
     ts.isEnvOrP3 = strcmp(name, "CFinishDynEnvMapRender") == 0 || strcmp(name, "CPhase3Render") == 0;
-    const bool afterP3 = (effGroup >= 0 && effGroup < 4 && g_cap.afterPhase3[effGroup]);
-    ts.isPost = (effGroup == 0 || effGroup == 2 || effGroup < 0) && !ts.isPhase2 && !ts.isSsao &&
-                (afterP3 || !IsKnownGeometryTask(name));
+    ts.isPost = IsPostProcessTask(name);
     const int idx = static_cast<int>(g_cap.tasks.size());
     g_cap.tasks.push_back(ts);
     g_cap.taskStack.push_back(idx);
@@ -659,7 +659,8 @@ void BeforeDraw(ID3D11DeviceContext* c, ID3D11PixelShader* ps, bool isIndexed, u
         return;
     }
 
-    if ((t.isSsao || t.isPost) && g_cap.postDraws.size() < kMaxPostDraws) {
+    const bool blurLimited = strcmp(t.name, "CPostForwardBlurRender") == 0 && (t.group != 0 || t.draws > 8);
+    if ((t.isSsao || (t.isPost && !blurLimited)) && g_cap.postDraws.size() < kMaxPostDraws) {
         PostDraw d{};
         d.start = Stamp();
         d.group = t.group;
