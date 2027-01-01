@@ -503,8 +503,10 @@ int RunLighting() {
     const int hdrTok = qvfr::lighting::BeginTask("CHDRProcessing", 0, false, true);
     check(qvfr::lighting::Active(), "Active() true inside CHDRProcessing");
 
-    // Bounded adaptation: prev=(0.0, 0.25), cur=(+50.0, 0.75), k=1.0 -> x clamped to exposureMax (3.5), y preserved (0.75).
+    // Bounded adaptation: prev=(0.0, 0.25), cur=(+50.0, 0.75), cb0[25].y=1.0, adaptSpeed=0.6 ->
+    // cur.x clamped to exposureMax (3.5), lerped at k=0.6 -> x=2.10, y=0.55.
     {
+        const auto& ls = qvfr::WritableCfg().lighting;
         float adaptData[26 * 4] = {};
         adaptData[25 * 4 + 1] = 1.0f;  // convergenceFactor = 1.0
         ctx->UpdateSubresource(adaptCb.Get(), 0, nullptr, adaptData, 0, 0);
@@ -519,8 +521,12 @@ int RunLighting() {
         ctx->Draw(3, 0);
         qvfr::lighting::AfterDraw(ctx.Get());
         readback(o0, o1);
-        check(std::fabs(o0[0] - qvfr::WritableCfg().lighting.exposureMax) < 1e-2f && std::fabs(o0[1] - 0.75f) < 1e-2f,
-              "PSAdapt clamps extreme luminance (+50.0 -> exposureMax=3.5) and preserves .y");
+        const float k = ls.adaptationSpeed;
+        const float expectedX = ls.exposureMax * k;
+        const float expectedY = 0.25f + (0.75f - 0.25f) * k;
+        const bool ok = std::fabs(o0[0] - expectedX) < 1e-2f && std::fabs(o0[1] - expectedY) < 1e-2f;
+        if (!ok) printf("    (got o0=%.3f,%.3f expected=%.3f,%.3f)\n", o0[0], o0[1], expectedX, expectedY);
+        check(ok, "PSAdapt clamps extreme luminance (+50.0 -> exposureMax=3.5), scales speed, and preserves .y");
     }
 
     // Tonemap AgX with built-in Karis bloom (game bloom texture is empty).
