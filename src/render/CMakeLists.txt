@@ -177,6 +177,29 @@ add_custom_command(
   DEPENDS ${QVFR_IMAGECHECK_HLSL}
   COMMENT "fxc image_check.hlsl"
   VERBATIM)
+set(QVFR_LIGHTING_HLSL ${CMAKE_CURRENT_SOURCE_DIR}/lighting/shaders/postprocess.hlsl)
+add_custom_command(
+  OUTPUT ${QVFR_SHADER_OUT}/lighting_full_vs.h ${QVFR_SHADER_OUT}/lighting_tonemap_ps.h
+         ${QVFR_SHADER_OUT}/lighting_adapt_ps.h ${QVFR_SHADER_OUT}/lighting_bloom_down_ps.h
+         ${QVFR_SHADER_OUT}/lighting_bloom_up_ps.h
+  COMMAND ${CMAKE_COMMAND} -E make_directory ${QVFR_SHADER_OUT}
+  COMMAND ${QVFR_FXC} /nologo /O3 /Qstrip_reflect /Qstrip_debug /T vs_5_0 /E VSFull /Vn kLightingFullVS
+          /Fh ${QVFR_SHADER_OUT}/lighting_full_vs.h ${QVFR_LIGHTING_HLSL}
+  COMMAND ${CMAKE_COMMAND} -E make_directory ${QVFR_SHADER_OUT}
+  COMMAND ${QVFR_FXC} /nologo /O3 /Qstrip_reflect /Qstrip_debug /T ps_5_0 /E PSTonemap /Vn kLightingTonemapPS
+          /Fh ${QVFR_SHADER_OUT}/lighting_tonemap_ps.h ${QVFR_LIGHTING_HLSL}
+  COMMAND ${CMAKE_COMMAND} -E make_directory ${QVFR_SHADER_OUT}
+  COMMAND ${QVFR_FXC} /nologo /O3 /Qstrip_reflect /Qstrip_debug /T ps_5_0 /E PSAdapt /Vn kLightingAdaptPS
+          /Fh ${QVFR_SHADER_OUT}/lighting_adapt_ps.h ${QVFR_LIGHTING_HLSL}
+  COMMAND ${CMAKE_COMMAND} -E make_directory ${QVFR_SHADER_OUT}
+  COMMAND ${QVFR_FXC} /nologo /O3 /Qstrip_reflect /Qstrip_debug /T ps_5_0 /E PSBloomDown /Vn kLightingBloomDownPS
+          /Fh ${QVFR_SHADER_OUT}/lighting_bloom_down_ps.h ${QVFR_LIGHTING_HLSL}
+  COMMAND ${CMAKE_COMMAND} -E make_directory ${QVFR_SHADER_OUT}
+  COMMAND ${QVFR_FXC} /nologo /O3 /Qstrip_reflect /Qstrip_debug /T ps_5_0 /E PSBloomUp /Vn kLightingBloomUpPS
+          /Fh ${QVFR_SHADER_OUT}/lighting_bloom_up_ps.h ${QVFR_LIGHTING_HLSL}
+  DEPENDS ${QVFR_LIGHTING_HLSL}
+  COMMENT "fxc lighting/shaders/postprocess.hlsl"
+  VERBATIM)
 # Linking this target gives the include directory and builds the headers first (proxy and smoke test).
 # Linking this target gives the include directory and builds the headers first (library and smoke test).
 add_library(qvfr_render_shaders INTERFACE
@@ -200,7 +223,10 @@ add_library(qvfr_render_shaders INTERFACE
             ${QVFR_SHADER_OUT}/image_check_cs.h
             ${QVFR_SHADER_OUT}/fixation_depth_cs.h
             ${QVFR_SHADER_OUT}/display_redraw_fill_cs.h ${QVFR_SHADER_OUT}/display_redraw_full_vs.h
-            ${QVFR_SHADER_OUT}/display_redraw_depth_ps.h)
+            ${QVFR_SHADER_OUT}/display_redraw_depth_ps.h
+            ${QVFR_SHADER_OUT}/lighting_full_vs.h ${QVFR_SHADER_OUT}/lighting_tonemap_ps.h
+            ${QVFR_SHADER_OUT}/lighting_adapt_ps.h ${QVFR_SHADER_OUT}/lighting_bloom_down_ps.h
+            ${QVFR_SHADER_OUT}/lighting_bloom_up_ps.h)
 target_include_directories(qvfr_render_shaders INTERFACE ${QVFR_SHADER_OUT})
 
 add_library(qvfr_render STATIC
@@ -229,6 +255,8 @@ add_library(qvfr_render STATIC
   sun_fx.cpp
   lighting/lighting.cpp
   lighting/deferred.cpp
+  lighting/postprocess.cpp
+  lighting/reflections.cpp
   lighting/probe.cpp
   sky_dither.cpp
   windscreen.cpp

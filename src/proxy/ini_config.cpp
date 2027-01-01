@@ -312,6 +312,53 @@ Config ReadConfig(const fs::path& ini) {
     c.cpuProfileDurationS = std::clamp(IniFloat(ini, L"debug", L"cpu_profile_s", c.cpuProfileDurationS), 2.0f, 120.0f);
     c.cpuIsolateMain = IniInt(ini, L"cpu", L"isolate_main_thread", 0) != 0;
     c.cockpitLightFix = IniInt(ini, L"debug", L"cockpit_light_fix", 1) != 0;
+    {
+        auto& ls = c.lighting;
+        ls = lighting::Settings{};
+        const std::string presetStr = IniString(ini, L"lighting", L"preset", L"natural");
+        if (presetStr == "off") lighting::ApplyPreset(lighting::Preset::Off, ls);
+        else if (presetStr == "broadcast") lighting::ApplyPreset(lighting::Preset::Broadcast, ls);
+        else if (presetStr == "night_endurance") lighting::ApplyPreset(lighting::Preset::NightEndurance, ls);
+        else if (presetStr == "custom") ls.preset = lighting::Preset::Custom;
+        else lighting::ApplyPreset(lighting::Preset::Natural, ls);
+
+        ls.enabled = IniInt(ini, L"lighting", L"enabled", ls.enabled ? 1 : 0) != 0;
+        const std::string tm = IniString(ini, L"lighting", L"tonemapper",
+            ls.tonemapper == lighting::Tonemapper::Game ? L"game"
+            : ls.tonemapper == lighting::Tonemapper::GT7 ? L"gt7"
+            : ls.tonemapper == lighting::Tonemapper::PbrNeutral ? L"pbr_neutral" : L"agx");
+        if (tm == "game") ls.tonemapper = lighting::Tonemapper::Game;
+        else if (tm == "gt7") ls.tonemapper = lighting::Tonemapper::GT7;
+        else if (tm == "pbr_neutral") ls.tonemapper = lighting::Tonemapper::PbrNeutral;
+        else ls.tonemapper = lighting::Tonemapper::AgX;
+
+        const std::string bm = IniString(ini, L"lighting", L"bloom_mode", L"auto");
+        if (bm == "game") ls.bloomMode = lighting::BloomMode::Game;
+        else if (bm == "builtin") ls.bloomMode = lighting::BloomMode::Builtin;
+        else if (bm == "off") ls.bloomMode = lighting::BloomMode::Off;
+        else ls.bloomMode = lighting::BloomMode::Auto;
+
+        ls.exposure = std::clamp(IniFloat(ini, L"lighting", L"exposure", ls.exposure), 0.25f, 4.0f);
+        ls.exposureMin = std::clamp(IniFloat(ini, L"lighting", L"exposure_min", ls.exposureMin), -8.0f, 4.0f);
+        ls.exposureMax = std::clamp(IniFloat(ini, L"lighting", L"exposure_max", ls.exposureMax), -2.0f, 12.0f);
+        ls.adaptationSpeed = std::clamp(IniFloat(ini, L"lighting", L"adaptation_speed", ls.adaptationSpeed), 0.05f, 4.0f);
+        ls.contrast = std::clamp(IniFloat(ini, L"lighting", L"contrast", ls.contrast), 0.5f, 2.0f);
+        ls.saturation = std::clamp(IniFloat(ini, L"lighting", L"saturation", ls.saturation), 0.0f, 2.0f);
+        ls.temperature = std::clamp(IniFloat(ini, L"lighting", L"temperature", ls.temperature), -1.0f, 1.0f);
+        ls.lutStrength = std::clamp(IniFloat(ini, L"lighting", L"lut_strength", ls.lutStrength), 0.0f, 1.5f);
+        ls.bloomStrength = std::clamp(IniFloat(ini, L"lighting", L"bloom_strength", ls.bloomStrength), 0.0f, 2.0f);
+        ls.bloomThreshold = std::clamp(IniFloat(ini, L"lighting", L"bloom_threshold", ls.bloomThreshold), 0.2f, 10.0f);
+        ls.headlightSpecScale = std::clamp(IniFloat(ini, L"lighting", L"headlight_spec_scale", ls.headlightSpecScale), 0.0f, 2.0f);
+        ls.headlightSpecKnee = std::clamp(IniFloat(ini, L"lighting", L"headlight_spec_knee", ls.headlightSpecKnee), 0.0f, 4.0f);
+        ls.maxOuterLights = std::clamp(IniInt(ini, L"lighting", L"max_outer_lights", ls.maxOuterLights), 0, 256);
+        ls.ambientF0 = std::clamp(IniFloat(ini, L"lighting", L"ambient_f0", ls.ambientF0), 0.01f, 0.12f);
+        ls.ambientScale = std::clamp(IniFloat(ini, L"lighting", L"ambient_scale", ls.ambientScale), 0.2f, 2.0f);
+        ls.reflectionScale = std::clamp(IniFloat(ini, L"lighting", L"reflection_scale", ls.reflectionScale), 0.1f, 1.5f);
+        ls.reloadShaders = IniInt(ini, L"lighting", L"reload_shaders", 1) != 0;
+        ls.toggleMod = IniInt(ini, L"lighting", L"toggle_modifier", ls.toggleMod);
+        ls.toggleKey = IniInt(ini, L"lighting", L"toggle_key", ls.toggleKey);
+        ls.cockpitLightFix = c.cockpitLightFix;
+    }
     c.framegenInputs = IniInt(ini, L"debug", L"framegen_inputs", 0) != 0;
     c.framegenHead = IniInt(ini, L"debug", L"framegen_head", 1) != 0;
     c.framegenSharp = IniInt(ini, L"debug", L"framegen_sharp", 1) != 0;
@@ -822,6 +869,7 @@ bool ReloadConfig(bool force) {
     c.cpuProfileDurationS = n.cpuProfileDurationS;
     c.cpuIsolateMain = n.cpuIsolateMain;
     c.cockpitLightFix = n.cockpitLightFix;
+    c.lighting = n.lighting;
     c.framegenInputs = n.framegenInputs;
     c.framegenCaptureKey = n.framegenCaptureKey;
     c.clonesMapCache = n.clonesMapCache;

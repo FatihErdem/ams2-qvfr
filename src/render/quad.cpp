@@ -595,6 +595,7 @@ struct ProfTask {
     bool track = false;      // any group's CLiveTrackRender
     mirrors::Task mirror = mirrors::Task::None;
     bool phase2 = false;  // CPhase2Render
+    bool hdr = false;     // CHDRProcessing
     char name[48] = "";
     mutable std::atomic<uint64_t> ticks{0}, calls{0};
     mutable std::atomic<uint64_t> gapTicks{0};  // render thread: from the end of its previous task to this one's start
@@ -1050,7 +1051,7 @@ void __fastcall RunTask(uint8_t* task) {
                          GetCurrentThreadId() == g_renderTid.load(std::memory_order_relaxed);
     if (eyeTask) eyeconsts::TaskBegin(prof->group - OuterL, prof->name);
     const bool ltTask = ltOn && prof && GetCurrentThreadId() == g_renderTid.load(std::memory_order_relaxed);
-    const int ltTok = ltTask ? lighting::BeginTask(prof->name, prof->group, prof->phase2) : -1;
+    const int ltTok = ltTask ? lighting::BeginTask(prof->name, prof->group, prof->phase2, prof->hdr) : -1;
     {
         hookprof::Orig o;
         (*(ExecuteFn**)task)[kExecuteSlot](task);
@@ -1197,6 +1198,7 @@ void NameTask(ProfTask& e) {
     e.track = !strcmp(e.name, "CLiveTrackRender");
     e.liveTrack = e.group >= FocusL && e.track;
     e.phase2 = !strcmp(e.name, "CPhase2Render");
+    e.hdr = !strcmp(e.name, "CHDRProcessing");
 }
 // The task's class name from vtable +0x30 (the executor calls it before Execute), under SEH.
 bool TaskClassName(void* task, char* out, size_t n) {

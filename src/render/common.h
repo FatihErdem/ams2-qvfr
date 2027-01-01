@@ -10,6 +10,7 @@
 #include <functional>
 #include <string>
 #include "fps_hud_data.h"
+#include "lighting/config.h"
 
 namespace qvfr {
 
@@ -193,6 +194,8 @@ struct Config {
     float cpuProfileDurationS = 30.0f;
     // Cockpit headlight bleed fix (lighting/lighting.h). Live.
     bool cockpitLightFix = true;
+    // Modular lighting engine ([lighting], lighting/config.h). Live.
+    lighting::Settings lighting;
     // [cpu] isolate_main_thread: isolate render thread onto its own physical core via Win32 CPU Sets (live).
     bool cpuIsolateMain = false;
     // Live: the frame generation inputs (framegen_source.h) are made without a frame generator, for tests.

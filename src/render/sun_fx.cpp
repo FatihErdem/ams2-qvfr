@@ -898,11 +898,17 @@ std::atomic<CreatePsFilterFn> g_createPsFilter{nullptr};
 HRESULT STDMETHODCALLTYPE D_CreatePixelShader(ID3D11Device* dev, const void* code, SIZE_T len,
                                               ID3D11ClassLinkage* link, ID3D11PixelShader** out) {
     const CreatePsFilterFn filter = g_createPsFilter.load(std::memory_order_relaxed);
-    std::vector<uint8_t> sky;
+    std::vector<uint8_t> sky, refl;
     Protect("Sky dither", [&] {
         if (!link && skydither::Soften(code, len, sky)) {
             code = sky.data();
             len = sky.size();
+        }
+    });
+    Protect("Lighting reflections", [&] {
+        if (!link && lighting::FilterPixelShader(code, len, refl)) {
+            code = refl.data();
+            len = refl.size();
         }
     });
     HRESULT hr = filter ? filter(dev, code, len, link, out, o_createPs, (uintptr_t)_ReturnAddress())
@@ -1033,7 +1039,9 @@ void STDMETHODCALLTYPE D_DrawIndexed(ID3D11DeviceContext* c, UINT count, UINT st
     if (drawprobe::Armed()) drawprobe::OnDraw(c, _ReturnAddress(), "DrawIndexed", count, start, start, base);  // probed frame only
     if (mvrpass::SkipDraw(c)) return;  // B11: a focus velocity pass whose target got outer's vectors
     const bool ltActive = lighting::Active();
-    if (ltActive) [[unlikely]] lighting::BeforeDraw(c, true, count);
+    if (ltActive) [[unlikely]] {
+        if (lighting::BeforeDraw(c, true, count)) return;
+    }
     // The passes after TAA: the game's sharpen and the windscreen glass (windscreen.h; the rest of the detour as `draw`).
     if (windscreen::DrawActive()) [[unlikely]] {
         IndexedArgs args{c, count, start, base};
@@ -1108,7 +1116,9 @@ void STDMETHODCALLTYPE D_Draw(ID3D11DeviceContext* c, UINT count, UINT start) {
     if (srcb::Active()) srcb::OnDraw(c);  // S2.1
     if (drawprobe::Armed()) drawprobe::OnDraw(c, _ReturnAddress(), "Draw", count, start);  // probed frame only
     const bool ltActive = lighting::Active();
-    if (ltActive) [[unlikely]] lighting::BeforeDraw(c, false, count);
+    if (ltActive) [[unlikely]] {
+        if (lighting::BeforeDraw(c, false, count)) return;
+    }
     // The passes after TAA: the game's sharpen and the windscreen glass (windscreen.h; the rest of the detour as `draw`).
     if (windscreen::DrawActive()) [[unlikely]] {
         PlainArgs args{c, count, start};

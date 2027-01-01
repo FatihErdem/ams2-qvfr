@@ -2,6 +2,7 @@
 
 #include <wrl/client.h>
 
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <memory>
@@ -20,6 +21,14 @@ namespace {
 
 using Microsoft::WRL::ComPtr;
 
+constexpr uint32_t kLightingCbSlot = 8u;
+constexpr uint32_t kOpMax = 0x34u;
+constexpr uint32_t kSat = 1u << 13;
+
+constexpr uint32_t CbSwz(uint32_t c) {
+    return 2u | (1u << 2) | (dxbc::tokens::Swz(c, c, c, c) << 4) | (8u << 12) | (2u << 20);
+}
+
 struct LightPs {
     ShaderRole role = ShaderRole::None;
     char sum[40] = "";
@@ -27,33 +36,91 @@ struct LightPs {
     uint32_t lightPosSlot = 0;
     uint32_t lightPosReg = 0;
     bool hasLightPosReg = false;
-    ComPtr<ID3D11PixelShader> cockpitTwin;
-    bool twinFailed = false;
+    // Bitmask for local lights: bit0 = cockpitFix, bit1 = specRollOff (cb8[3].xy)
+    ComPtr<ID3D11PixelShader> twin[4];
+    bool twinFailed[4] = {};
+    // Ambient IBL twin (cb8[3].zw: ambientF0, ambientScale)
+    ComPtr<ID3D11PixelShader> ambientTwin;
+    bool ambientFailed = false;
 };
 
 std::mutex g_m;
 std::unordered_map<ID3D11PixelShader*, std::shared_ptr<LightPs>> g_ps;
 
+int g_outerLightsDrawn[2] = {};  // per frame, OuterL / OuterR
 bool g_restorePs = false;
+bool g_restoreCb8 = false;
 ComPtr<ID3D11PixelShader> g_origPs;
+ComPtr<ID3D11Buffer> g_origCb8;
 bool g_loggedCockpit = false;
+bool g_loggedSpec = false;
+bool g_loggedAmbient = false;
 
-// Patches unshadowed deferred-light pixel shaders to fade out diffuse (o0.xyz) and specular (o1.xyz)
-// inside the cockpit (view-space depth 1.5..2.1 m), stopping rear headlights from bleeding through the
-// seat/bulkhead onto the dash, wheel, and pedals while keeping overhead track lamps (worldDeltaY >= 2.5 m)
-// and shadowed headlights untouched.
-ID3D11PixelShader* GetCockpitTwin(ID3D11Device* dev, LightPs& info) {
-    if (info.cockpitTwin) return info.cockpitTwin.Get();
-    if (info.twinFailed || info.bytes.empty() || !info.hasLightPosReg) return nullptr;
+bool ContainsToken(const void* code, size_t len, const char* needle) {
+    const size_t n = strlen(needle);
+    if (len < n) return false;
+    const auto* p = static_cast<const char*>(code);
+    for (size_t i = 0; i + n <= len; ++i) {
+        if (memcmp(p + i, needle, n) == 0) return true;
+    }
+    return false;
+}
+
+float BitsToFloat(uint32_t u) {
+    float f = 0.0f;
+    memcpy(&f, &u, 4);
+    return f;
+}
+
+uint32_t FloatToBits(float f) {
+    uint32_t u = 0;
+    memcpy(&u, &f, 4);
+    return u;
+}
+
+// Checks whether a SHEX/SHDR bytecode contains the ambient dielectric Fresnel instruction `mad r?, r?, l(0.94), l(0.06)`.
+bool HasAmbientFresnelPattern(const void* code, size_t len) {
+    std::vector<dxbc::Chunk> chunks;
+    if (!dxbc::Parse(code, len, chunks, nullptr)) return false;
+    dxbc::Chunk* shex = dxbc::Find(chunks, dxbc::FourCC('S', 'H', 'E', 'X'));
+    if (!shex) shex = dxbc::Find(chunks, dxbc::FourCC('S', 'H', 'D', 'R'));
+    if (!shex || shex->data.size() < 8 || (shex->data.size() & 3)) return false;
+    using namespace dxbc::tokens;
+    const size_t nTok = shex->data.size() / 4;
+    const auto* in = reinterpret_cast<const uint32_t*>(shex->data.data());
+    for (size_t i = 2; i < nTok;) {
+        const uint32_t ilen = InstrLength(in + i, nTok - i);
+        if (!ilen || i + ilen > nTok) return false;
+        if (Opcode(in[i]) == kOpMad && ilen == 9 && in[i + 5] == kSrcImm1 && in[i + 7] == kSrcImm1) {
+            if (std::fabs(BitsToFloat(in[i + 6]) - 0.94f) < 1e-4f &&
+                std::fabs(BitsToFloat(in[i + 8]) - 0.06f) < 1e-4f) {
+                return true;
+            }
+        }
+        i += ilen;
+    }
+    return false;
+}
+
+// Patches shadowed/unshadowed local-light PS:
+// - withCockpit: fades o0.xyz & o1.xyz at 1.5..2.1 m, preserving overhead lamps (worldDeltaY >= 2.5 m).
+// - withSpec: applies live CB8 soft-knee roll-off to o1.xyz: o1' = (o1 * cb8[3].x) / (1.0 + o1 * cb8[3].y).
+ID3D11PixelShader* BuildLocalTwin(ID3D11Device* dev, LightPs& info, int idx) {
+    bool withCockpit = (idx & 1) != 0;
+    const bool withSpec = (idx & 2) != 0;
+    if (withCockpit && (!info.hasLightPosReg || info.role != ShaderRole::UnshadowedLocal)) withCockpit = false;
+    if (info.twin[idx]) return info.twin[idx].Get();
+    if (info.twinFailed[idx] || info.bytes.empty() || (!withCockpit && !withSpec)) return nullptr;
+
     std::vector<dxbc::Chunk> chunks;
     if (!dxbc::Parse(info.bytes.data(), info.bytes.size(), chunks, nullptr)) {
-        info.twinFailed = true;
+        info.twinFailed[idx] = true;
         return nullptr;
     }
     dxbc::Chunk* shex = dxbc::Find(chunks, dxbc::FourCC('S', 'H', 'E', 'X'));
     if (!shex) shex = dxbc::Find(chunks, dxbc::FourCC('S', 'H', 'D', 'R'));
     if (!shex || shex->data.size() < 8 || (shex->data.size() & 3)) {
-        info.twinFailed = true;
+        info.twinFailed[idx] = true;
         return nullptr;
     }
     using namespace dxbc::tokens;
@@ -61,86 +128,146 @@ ID3D11PixelShader* GetCockpitTwin(ID3D11Device* dev, LightPs& info) {
     std::vector<uint32_t> in(nTok);
     memcpy(in.data(), shex->data.data(), shex->data.size());
 
-    // Find dcl_temps to allocate one fresh temp register rT, and verify cb12 (COMMON_BUFFER2 viewI) is declared.
     uint32_t tempCount = 0;
-    size_t dclTempsAt = 0;
-    bool hasCb12 = false;
+    size_t dclTempsAt = 0, lastCbEnd = 0, declEnd = 2;
+    bool hasCb12 = false, hasCb8 = false;
     for (size_t i = 2; i < nTok;) {
         const uint32_t len = InstrLength(in.data() + i, nTok - i);
         if (!len || i + len > nTok) {
-            info.twinFailed = true;
+            info.twinFailed[idx] = true;
             return nullptr;
         }
         const uint32_t op = Opcode(in[i]);
         if (op == kOpDclTemps && len >= 2) {
             tempCount = in[i + 1];
             dclTempsAt = i;
-        } else if (op == kOpDclConstantBuffer && len >= 4 && in[i + 2] == 12u && in[i + 3] >= 7u) {
-            hasCb12 = true;
+        } else if (op == kOpDclConstantBuffer && len >= 4) {
+            lastCbEnd = i + len;
+            if (in[i + 2] == 12u && in[i + 3] >= 7u) hasCb12 = true;
+            if (in[i + 2] == kLightingCbSlot) hasCb8 = true;
         } else if (!IsDeclaration(op)) {
+            declEnd = i;
             break;
         }
         i += len;
     }
-    if (!dclTempsAt || tempCount >= 31 || !hasCb12) {
-        info.twinFailed = true;
+    if (withCockpit && !hasCb12) withCockpit = false;
+    if (withSpec && hasCb8) {
+        info.twinFailed[idx] = true;
+        return nullptr;
+    }
+    if (!withCockpit && !withSpec) {
+        info.twinFailed[idx] = true;
+        return nullptr;
+    }
+    const uint32_t extraTemps = withSpec ? 2u : 1u;
+    if (!dclTempsAt || tempCount + extraTemps > 32u) {
+        info.twinFailed[idx] = true;
         return nullptr;
     }
     const uint32_t rT = tempCount;
-    const auto fbits = [](float f) {
-        uint32_t u = 0;
-        memcpy(&u, &f, 4);
-        return u;
+    const uint32_t rK = tempCount + 1u;
+    const size_t cbInsert = lastCbEnd ? lastCbEnd : declEnd;
+    const uint32_t cbDecl[4] = {kOpDclConstantBuffer | (4u << 24), kSrcCbXyzw, kLightingCbSlot, 4u};
+
+    auto emitSpecRollOff = [&](std::vector<uint32_t>& out, uint32_t origOp, uint32_t dTok, uint32_t dIdx) {
+        // max rK.xyz, rK.xyz, l(0, 0, 0, 0)
+        out.insert(out.end(), {kOpMax | (10u << 24), Dst(kOperandTemp, 0x7u), rK,
+                               Src(kOperandTemp, kXyzw), rK, kSrcImm4, 0u, 0u, 0u, 0u});
+        // mad rT.yzw, rK.xxyz, cb8[3].yyyy, l(0, 1, 1, 1)  (1 + raw * knee)
+        out.insert(out.end(), {kOpMad | (13u << 24), Dst(kOperandTemp, 0xEu), rT,
+                               Src(kOperandTemp, Swz(0, 0, 1, 2)), rK,
+                               CbSwz(1), kLightingCbSlot, 3u,
+                               kSrcImm4, 0u, kFloatOne, kFloatOne, kFloatOne});
+        // mul rK.xyz, rK.xyz, cb8[3].xxxx  (raw * scale)
+        out.insert(out.end(), {kOpMul | (8u << 24), Dst(kOperandTemp, 0x7u), rK,
+                               Src(kOperandTemp, kXyzw), rK, CbSwz(0), kLightingCbSlot, 3u});
+        // div[_sat] o1.xyz, rK.xyz, rT.yzwx
+        out.insert(out.end(), {kOpDiv | (origOp & kSat) | (7u << 24), dTok, dIdx,
+                               Src(kOperandTemp, kXyzw), rK,
+                               Src(kOperandTemp, Swz(1, 2, 3, 0)), rT});
     };
 
     std::vector<uint32_t> out;
-    out.reserve(nTok + 64);
+    out.reserve(nTok + 128);
     out.push_back(in[0]);
-    out.push_back(0);  // patched with final token count below
-    bool initEmitted = false;
-    bool depthCaptured = false;
-    int outputsScaled = 0;
+    out.push_back(0);
+    bool cbInserted = false, initEmitted = false, depthCaptured = false;
+    int outputsScaled = 0, specPatched = 0;
 
     for (size_t i = 2; i < nTok;) {
         const uint32_t len = InstrLength(in.data() + i, nTok - i);
         if (!len || i + len > nTok) {
-            info.twinFailed = true;
+            info.twinFailed[idx] = true;
             return nullptr;
         }
         const uint32_t op = Opcode(in[i]);
+        if (withSpec && !cbInserted && i == cbInsert) {
+            cbInserted = true;
+            out.insert(out.end(), cbDecl, cbDecl + 4);
+        }
         if (i == dclTempsAt) {
             out.push_back(in[i]);
-            out.push_back(tempCount + 1);
+            out.push_back(tempCount + extraTemps);
             i += len;
             continue;
         }
-        if (!initEmitted && !IsDeclaration(op)) {
+        if (withCockpit && !initEmitted && !IsDeclaration(op)) {
             initEmitted = true;
-            // mov rT.x, l(1.0f)
-            out.push_back(kOpMov | (5u << 24));
-            out.push_back(Dst(kOperandTemp, 1u));
-            out.push_back(rT);
-            out.push_back(kSrcImm1);
-            out.push_back(kFloatOne);
+            out.insert(out.end(), {kOpMov | (5u << 24), Dst(kOperandTemp, 1u), rT, kSrcImm1, kFloatOne});
         }
 
-        // Replace `mov o0.xyz, rS` / `mov o1.xyz, rS` with `mul oN.xyz, rS, rT.xxxx`.
-        if (op == kOpMov && len == 5) {
+        if (!IsDeclaration(op) && len >= 3) {
             const uint32_t dTok = in[i + 1], dIdx = in[i + 2];
-            const uint32_t sTok = in[i + 3], sIdx = in[i + 4];
             const uint32_t dType = (dTok >> 12) & 0xFF;
             const uint32_t dMask = (dTok >> 4) & 0xF;
-            const uint32_t sType = (sTok >> 12) & 0xFF;
-            if (dType == 2u /*kOperandOutput*/ && (dIdx == 0 || dIdx == 1) && dMask == 0x7u &&
-                sType == kOperandTemp && !(sTok & 0x80000000u)) {
-                out.push_back(kOpMul | (in[i] & (1u << 13)) | (7u << 24));
-                out.push_back(dTok);
-                out.push_back(dIdx);
-                out.push_back(sTok);
-                out.push_back(sIdx);
-                out.push_back(Src(kOperandTemp, Swz(0, 0, 0, 0)));
-                out.push_back(rT);
-                ++outputsScaled;
+            const bool isO0 = (dType == 2u && dIdx == 0u && dMask == 0x7u);
+            const bool isO1 = (dType == 2u && dIdx == 1u && dMask == 0x7u);
+
+            if (op == kOpMov && len == 5 && (isO0 || isO1)) {
+                const uint32_t sTok = in[i + 3], sIdx = in[i + 4];
+                const uint32_t sType = (sTok >> 12) & 0xFF;
+                if (sType == kOperandTemp && !(sTok & 0x80000000u)) {
+                    if (isO0 && withCockpit) {
+                        out.insert(out.end(), {kOpMul | (in[i] & kSat) | (7u << 24), dTok, dIdx,
+                                               sTok, sIdx, Src(kOperandTemp, Swz(0, 0, 0, 0)), rT});
+                        ++outputsScaled;
+                        i += len;
+                        continue;
+                    }
+                    if (isO1 && withSpec) {
+                        if (withCockpit) {
+                            out.insert(out.end(), {kOpMul | (7u << 24), Dst(kOperandTemp, 0x7u), rK,
+                                                   sTok, sIdx, Src(kOperandTemp, Swz(0, 0, 0, 0)), rT});
+                            ++outputsScaled;
+                        } else {
+                            out.insert(out.end(), {kOpMov | (5u << 24), Dst(kOperandTemp, 0x7u), rK, sTok, sIdx});
+                        }
+                        emitSpecRollOff(out, in[i], dTok, dIdx);
+                        ++specPatched;
+                        i += len;
+                        continue;
+                    }
+                    if (isO1 && withCockpit) {
+                        out.insert(out.end(), {kOpMul | (in[i] & kSat) | (7u << 24), dTok, dIdx,
+                                               sTok, sIdx, Src(kOperandTemp, Swz(0, 0, 0, 0)), rT});
+                        ++outputsScaled;
+                        i += len;
+                        continue;
+                    }
+                }
+            } else if (isO1 && withSpec && !(dTok & 0x80000000u)) {
+                out.push_back(in[i] & ~kSat);
+                out.push_back(Dst(kOperandTemp, 0x7u));
+                out.push_back(rK);
+                out.insert(out.end(), in.begin() + (ptrdiff_t)(i + 3), in.begin() + (ptrdiff_t)(i + len));
+                if (withCockpit) {
+                    out.insert(out.end(), {kOpMul | (7u << 24), Dst(kOperandTemp, 0x7u), rK,
+                                           Src(kOperandTemp, kXyzw), rK, Src(kOperandTemp, Swz(0, 0, 0, 0)), rT});
+                    ++outputsScaled;
+                }
+                emitSpecRollOff(out, in[i], dTok, dIdx);
+                ++specPatched;
                 i += len;
                 continue;
             }
@@ -148,8 +275,7 @@ ID3D11PixelShader* GetCockpitTwin(ID3D11Device* dev, LightPs& info) {
 
         out.insert(out.end(), in.begin() + (ptrdiff_t)i, in.begin() + (ptrdiff_t)(i + len));
 
-        // Capture normalized view-space depth right after `div rD.c, rA.a, v2.w`.
-        if (!depthCaptured && op == kOpDiv && len == 7) {
+        if (withCockpit && !depthCaptured && op == kOpDiv && len == 7) {
             const uint32_t dTok = in[i + 1], dIdx = in[i + 2];
             const uint32_t s1Tok = in[i + 5], s1Idx = in[i + 6];
             const uint32_t dType = (dTok >> 12) & 0xFF;
@@ -159,110 +285,187 @@ ID3D11PixelShader* GetCockpitTwin(ID3D11Device* dev, LightPs& info) {
             if (dType == kOperandTemp && s1Type == kOperandInput && s1Idx == 2u && s1Comp == 3u &&
                 (dMask == 1u || dMask == 2u || dMask == 4u || dMask == 8u)) {
                 const uint32_t comp = dMask == 1u ? 0u : dMask == 2u ? 1u : dMask == 4u ? 2u : 3u;
-                // mul rT.x, rD.comp, v2.z  -> exact view-space Z in meters
-                out.push_back(kOpMul | (in[i] & (1u << 13)) | (7u << 24));
-                out.push_back(Dst(kOperandTemp, 1u));
-                out.push_back(rT);
-                out.push_back(Select1(kOperandTemp, comp));
-                out.push_back(dIdx);
-                out.push_back(Select1(kOperandInput, 2u));  // v2.z
-                out.push_back(2u);
-                // mad_sat rT.x, |rT.x|, l(1/0.6), l(-1.5/0.6) -> 0 at <=1.5m (dash/wheel/pedals), 1 at >=2.1m
-                constexpr uint32_t kSat = 1u << 13;
-                constexpr uint32_t kOpMax = 0x34u;
-                constexpr uint32_t kSrcCbY = 2u | (2u << 2) | (1u << 4) | (8u << 12) | (2u << 20);  // cb#[#].y
-                constexpr uint32_t kSrcCbZ = 2u | (2u << 2) | (2u << 4) | (8u << 12) | (2u << 20);  // cb#[#].z
-                out.push_back(kOpMad | kSat | (10u << 24));
-                out.push_back(Dst(kOperandTemp, 1u));
-                out.push_back(rT);
-                out.push_back(Select1(kOperandTemp, 0u) | 0x80000000u);  // extended operand follows
-                out.push_back(0x81u);  // D3D10_SB_OPERAND_MODIFIER_ABS
-                out.push_back(rT);
-                out.push_back(kSrcImm1);
-                out.push_back(fbits(1.0f / 0.6f));
-                out.push_back(kSrcImm1);
-                out.push_back(fbits(-1.5f / 0.6f));
-                // True world-space height of light above camera (head-pitch/roll/yaw invariant):
-                // worldDeltaY = lightViewPos.x * viewI[0].y + lightViewPos.y * viewI[1].y + lightViewPos.z * viewI[2].y
-                // (COMMON_BUFFER2 = cb12, row_major viewI = cb12[4..7])
-                out.push_back(kOpMul | (9u << 24));
-                out.push_back(Dst(kOperandTemp, 2u));
-                out.push_back(rT);
-                out.push_back(kSrcCbX);
-                out.push_back(info.lightPosSlot);
-                out.push_back(info.lightPosReg);
-                out.push_back(kSrcCbY);
-                out.push_back(12u);
-                out.push_back(4u);
-
-                out.push_back(kOpMad | (11u << 24));
-                out.push_back(Dst(kOperandTemp, 2u));
-                out.push_back(rT);
-                out.push_back(kSrcCbY);
-                out.push_back(info.lightPosSlot);
-                out.push_back(info.lightPosReg);
-                out.push_back(kSrcCbY);
-                out.push_back(12u);
-                out.push_back(5u);
-                out.push_back(Select1(kOperandTemp, 1u));
-                out.push_back(rT);
-
-                out.push_back(kOpMad | (11u << 24));
-                out.push_back(Dst(kOperandTemp, 2u));
-                out.push_back(rT);
-                out.push_back(kSrcCbZ);
-                out.push_back(info.lightPosSlot);
-                out.push_back(info.lightPosReg);
-                out.push_back(kSrcCbY);
-                out.push_back(12u);
-                out.push_back(6u);
-                out.push_back(Select1(kOperandTemp, 1u));
-                out.push_back(rT);
-
-                // mad_sat rT.y, rT.y, l(1.0), l(-1.5) -> 0 for car headlights (<=1.5m above eye), 1 for overhead lamps (>=2.5m)
-                out.push_back(kOpMad | kSat | (9u << 24));
-                out.push_back(Dst(kOperandTemp, 2u));
-                out.push_back(rT);
-                out.push_back(Select1(kOperandTemp, 1u));
-                out.push_back(rT);
-                out.push_back(kSrcImm1);
-                out.push_back(kFloatOne);
-                out.push_back(kSrcImm1);
-                out.push_back(fbits(-1.5f));
-
-                // max rT.x, rT.x, rT.y
-                out.push_back(kOpMax | (7u << 24));
-                out.push_back(Dst(kOperandTemp, 1u));
-                out.push_back(rT);
-                out.push_back(Select1(kOperandTemp, 0u));
-                out.push_back(rT);
-                out.push_back(Select1(kOperandTemp, 1u));
-                out.push_back(rT);
+                constexpr uint32_t kSrcCbY = 2u | (2u << 2) | (1u << 4) | (8u << 12) | (2u << 20);
+                constexpr uint32_t kSrcCbZ = 2u | (2u << 2) | (2u << 4) | (8u << 12) | (2u << 20);
+                out.insert(out.end(), {kOpMul | (7u << 24), Dst(kOperandTemp, 1u), rT,
+                                       Select1(kOperandTemp, comp), dIdx, Select1(kOperandInput, 2u), 2u});
+                out.insert(out.end(), {kOpMad | kSat | (10u << 24), Dst(kOperandTemp, 1u), rT,
+                                       Select1(kOperandTemp, 0u) | 0x80000000u, 0x81u, rT,
+                                       kSrcImm1, FloatToBits(1.0f / 0.6f), kSrcImm1, FloatToBits(-1.5f / 0.6f)});
+                out.insert(out.end(), {kOpMul | (9u << 24), Dst(kOperandTemp, 2u), rT,
+                                       kSrcCbX, info.lightPosSlot, info.lightPosReg, kSrcCbY, 12u, 4u});
+                out.insert(out.end(), {kOpMad | (11u << 24), Dst(kOperandTemp, 2u), rT,
+                                       kSrcCbY, info.lightPosSlot, info.lightPosReg, kSrcCbY, 12u, 5u,
+                                       Select1(kOperandTemp, 1u), rT});
+                out.insert(out.end(), {kOpMad | (11u << 24), Dst(kOperandTemp, 2u), rT,
+                                       kSrcCbZ, info.lightPosSlot, info.lightPosReg, kSrcCbY, 12u, 6u,
+                                       Select1(kOperandTemp, 1u), rT});
+                out.insert(out.end(), {kOpMad | kSat | (9u << 24), Dst(kOperandTemp, 2u), rT,
+                                       Select1(kOperandTemp, 1u), rT, kSrcImm1, kFloatOne,
+                                       kSrcImm1, FloatToBits(-1.5f)});
+                out.insert(out.end(), {kOpMax | (7u << 24), Dst(kOperandTemp, 1u), rT,
+                                       Select1(kOperandTemp, 0u), rT, Select1(kOperandTemp, 1u), rT});
                 depthCaptured = true;
             }
         }
         i += len;
     }
 
-    if (!depthCaptured || outputsScaled == 0) {
-        Log("Lighting: cockpit depth patch skipped for %s (depth=%d, outputs=%d)",
-            info.sum, (int)depthCaptured, outputsScaled);
-        info.twinFailed = true;
+    if ((withCockpit && (!depthCaptured || outputsScaled == 0)) && (!withSpec || !specPatched)) {
+        info.twinFailed[idx] = true;
         return nullptr;
     }
-    out[1] = (uint32_t)out.size();
+    if (!outputsScaled && !specPatched) {
+        info.twinFailed[idx] = true;
+        return nullptr;
+    }
+    out[1] = static_cast<uint32_t>(out.size());
     shex->data.resize(out.size() * 4);
     memcpy(shex->data.data(), out.data(), shex->data.size());
 
     std::vector<uint8_t> patched = dxbc::Build(chunks);
-    if (FAILED(dev->CreatePixelShader(patched.data(), patched.size(), nullptr, &info.cockpitTwin))) {
-        Log("Lighting: WARNING: CreatePixelShader failed for cockpit twin %s", info.sum);
-        info.twinFailed = true;
+    if (FAILED(dev->CreatePixelShader(patched.data(), patched.size(), nullptr, &info.twin[idx]))) {
+        Log("Lighting deferred: WARNING: CreatePixelShader failed for %s (cockpit=%d, spec=%d)",
+            info.sum, (int)withCockpit, (int)withSpec);
+        info.twinFailed[idx] = true;
         return nullptr;
     }
-    Log("Lighting: created cockpit headlight-fix twin PS %s (1.5..2.1m fade, overhead lamps kept, %d outputs)",
-        info.sum, outputsScaled);
-    return info.cockpitTwin.Get();
+    Log("Lighting deferred: created local twin %s (role=%d, cockpit=%d, spec=%d)",
+        info.sum, (int)info.role, (int)withCockpit, (int)withSpec);
+    return info.twin[idx].Get();
+}
+
+// Patches ambient IBL PS: replaces hardcoded F0=0.06 with live cb8[3].z and scales o0/o1 RGB by cb8[3].w.
+ID3D11PixelShader* BuildAmbientTwin(ID3D11Device* dev, LightPs& info) {
+    if (info.ambientTwin) return info.ambientTwin.Get();
+    if (info.ambientFailed || info.bytes.empty()) return nullptr;
+
+    std::vector<dxbc::Chunk> chunks;
+    if (!dxbc::Parse(info.bytes.data(), info.bytes.size(), chunks, nullptr)) {
+        info.ambientFailed = true;
+        return nullptr;
+    }
+    dxbc::Chunk* shex = dxbc::Find(chunks, dxbc::FourCC('S', 'H', 'E', 'X'));
+    if (!shex) shex = dxbc::Find(chunks, dxbc::FourCC('S', 'H', 'D', 'R'));
+    if (!shex || shex->data.size() < 8 || (shex->data.size() & 3)) {
+        info.ambientFailed = true;
+        return nullptr;
+    }
+    using namespace dxbc::tokens;
+    const size_t nTok = shex->data.size() / 4;
+    std::vector<uint32_t> in(nTok);
+    memcpy(in.data(), shex->data.data(), shex->data.size());
+
+    uint32_t tempCount = 0;
+    size_t dclTempsAt = 0, lastCbEnd = 0, declEnd = 2;
+    bool hasCb8 = false;
+    for (size_t i = 2; i < nTok;) {
+        const uint32_t len = InstrLength(in.data() + i, nTok - i);
+        if (!len || i + len > nTok) {
+            info.ambientFailed = true;
+            return nullptr;
+        }
+        const uint32_t op = Opcode(in[i]);
+        if (op == kOpDclTemps && len >= 2) {
+            tempCount = in[i + 1];
+            dclTempsAt = i;
+        } else if (op == kOpDclConstantBuffer && len >= 4) {
+            lastCbEnd = i + len;
+            if (in[i + 2] == kLightingCbSlot) hasCb8 = true;
+        } else if (!IsDeclaration(op)) {
+            declEnd = i;
+            break;
+        }
+        i += len;
+    }
+    if (hasCb8 || !dclTempsAt || tempCount + 2u > 32u) {
+        info.ambientFailed = true;
+        return nullptr;
+    }
+    const uint32_t rT = tempCount;
+    const size_t cbInsert = lastCbEnd ? lastCbEnd : declEnd;
+    const uint32_t cbDecl[4] = {kOpDclConstantBuffer | (4u << 24), kSrcCbXyzw, kLightingCbSlot, 4u};
+    constexpr uint32_t kSrcCbZ = 2u | (2u << 2) | (2u << 4) | (8u << 12) | (2u << 20);
+
+    std::vector<uint32_t> out;
+    out.reserve(nTok + 64);
+    out.push_back(in[0]);
+    out.push_back(0);
+    bool cbInserted = false;
+    int f0Patched = 0, outScaled = 0;
+
+    for (size_t i = 2; i < nTok;) {
+        const uint32_t len = InstrLength(in.data() + i, nTok - i);
+        if (!len || i + len > nTok) {
+            info.ambientFailed = true;
+            return nullptr;
+        }
+        const uint32_t op = Opcode(in[i]);
+        if (!cbInserted && i == cbInsert) {
+            cbInserted = true;
+            out.insert(out.end(), cbDecl, cbDecl + 4);
+        }
+        if (i == dclTempsAt) {
+            out.push_back(in[i]);
+            out.push_back(tempCount + 2u);
+            i += len;
+            continue;
+        }
+
+        // Replace `mad rD.c, rS.c, l(0.94), l(0.06)` with dynamic `(1 - F0) * rS.c + F0` from cb8[3].z.
+        if (op == kOpMad && len == 9 && in[i + 5] == kSrcImm1 && in[i + 7] == kSrcImm1 &&
+            std::fabs(BitsToFloat(in[i + 6]) - 0.94f) < 1e-4f &&
+            std::fabs(BitsToFloat(in[i + 8]) - 0.06f) < 1e-4f) {
+            // add rT.x, l(1.0), -cb8[3].z
+            out.insert(out.end(), {kOpAdd | (9u << 24), Dst(kOperandTemp, 1u), rT,
+                                   kSrcImm1, kFloatOne, kSrcCbZ | 0x80000000u, 0x41u, kLightingCbSlot, 3u});
+            // mad rD.c, rS.c, rT.x, cb8[3].z
+            out.insert(out.end(), {kOpMad | (in[i] & kSat) | (10u << 24), in[i + 1], in[i + 2],
+                                   in[i + 3], in[i + 4], Select1(kOperandTemp, 0u), rT,
+                                   kSrcCbZ, kLightingCbSlot, 3u});
+            ++f0Patched;
+            i += len;
+            continue;
+        }
+
+        // Scale o0.xyz / o1.xyz by cb8[3].wwww (ambientScale).
+        if (!IsDeclaration(op) && len >= 3) {
+            const uint32_t dTok = in[i + 1], dIdx = in[i + 2];
+            const uint32_t dType = (dTok >> 12) & 0xFF;
+            const uint32_t dMask = (dTok >> 4) & 0xF;
+            if (dType == 2u && (dIdx == 0u || dIdx == 1u) && dMask == 0x7u && !(dTok & 0x80000000u)) {
+                out.push_back(in[i] & ~kSat);
+                out.push_back(Dst(kOperandTemp, 0x7u));
+                out.push_back(rT);
+                out.insert(out.end(), in.begin() + (ptrdiff_t)(i + 3), in.begin() + (ptrdiff_t)(i + len));
+                out.insert(out.end(), {kOpMul | (in[i] & kSat) | (8u << 24), dTok, dIdx,
+                                       Src(kOperandTemp, kXyzw), rT, CbSwz(3), kLightingCbSlot, 3u});
+                ++outScaled;
+                i += len;
+                continue;
+            }
+        }
+
+        out.insert(out.end(), in.begin() + (ptrdiff_t)i, in.begin() + (ptrdiff_t)(i + len));
+        i += len;
+    }
+
+    if (!f0Patched) {
+        info.ambientFailed = true;
+        return nullptr;
+    }
+    out[1] = static_cast<uint32_t>(out.size());
+    shex->data.resize(out.size() * 4);
+    memcpy(shex->data.data(), out.data(), shex->data.size());
+
+    std::vector<uint8_t> patched = dxbc::Build(chunks);
+    if (FAILED(dev->CreatePixelShader(patched.data(), patched.size(), nullptr, &info.ambientTwin))) {
+        Log("Lighting deferred: WARNING: CreatePixelShader failed for ambient twin %s", info.sum);
+        info.ambientFailed = true;
+        return nullptr;
+    }
+    Log("Lighting deferred: created ambient IBL twin %s (f0=%d, outputsScaled=%d)", info.sum, f0Patched, outScaled);
+    return info.ambientTwin.Get();
 }
 
 }  // namespace
@@ -273,58 +476,61 @@ void OnPixelShaderMade(ID3D11PixelShader* ps, const void* code, size_t len) {
         std::lock_guard lock(g_m);
         g_ps.erase(ps);
     }
-    const auto* p = static_cast<const char*>(code);
-    bool maybeLight = false;
-    for (size_t i = 0; i + 12 <= len; ++i) {
-        if (memcmp(p + i, "lightViewPos", 12) == 0 || memcmp(p + i, "cShadowMatri", 12) == 0 ||
-            memcmp(p + i, "cShadowTrans", 12) == 0) {
-            maybeLight = true;
-            break;
-        }
-    }
-    if (!maybeLight) return;
 
-    std::vector<dxbc::ConstantRead> reads;
-    if (!dxbc::ReadConstants(code, len, reads)) return;
+    const bool maybeLocalOrMain = ContainsToken(code, len, "lightViewPos") ||
+                                  ContainsToken(code, len, "cShadowMatri") ||
+                                  ContainsToken(code, len, "cShadowTrans");
+    const bool maybeAmbient = ContainsToken(code, len, "irradianceMap_tex");
+    if (!maybeLocalOrMain && !maybeAmbient) return;
 
-    bool hasLightViewPos = false;
-    bool hasLightColour = false;
-    bool readsShadowMat = false;
-    bool hasMainShadow = false;
-    uint32_t lightPosSlot = 0;
-    uint32_t lightPosAt = 0;
-    for (const dxbc::ConstantRead& r : reads) {
-        if (r.name == "lightViewPos" && !hasLightViewPos) {
-            hasLightViewPos = true;
-            lightPosSlot = r.slot;
-            lightPosAt = r.at;
-        }
-        if (r.name == "lightColour") hasLightColour = true;
-        if (r.name == "cShadowMatrix" || r.name == "cShadowMatrices") readsShadowMat = true;
-        if (r.name == "cShadowMatrices" || r.name == "cShadowTransitions") hasMainShadow = true;
-    }
-
-    const bool local = hasLightViewPos && hasLightColour;
-    if (!local && !hasMainShadow) return;
-
-    uint32_t s[4];
+    uint32_t s[4] = {};
     memcpy(s, static_cast<const uint8_t*>(code) + 4, sizeof(s));
 
-    auto info = std::make_shared<LightPs>();
-    info->role = !local ? ShaderRole::MainLight
-               : readsShadowMat ? ShaderRole::ShadowedLocal
-                                : ShaderRole::UnshadowedLocal;
-    snprintf(info->sum, sizeof(info->sum), "%08x-%08x-%08x-%08x", s[0], s[1], s[2], s[3]);
-    if (info->role == ShaderRole::UnshadowedLocal) {
-        info->bytes.assign(static_cast<const uint8_t*>(code), static_cast<const uint8_t*>(code) + len);
-        if ((lightPosAt & 15u) == 0) {
-            info->lightPosSlot = lightPosSlot;
-            info->lightPosReg = lightPosAt / 16u;
-            info->hasLightPosReg = true;
+    if (maybeLocalOrMain) {
+        std::vector<dxbc::ConstantRead> reads;
+        if (dxbc::ReadConstants(code, len, reads)) {
+            bool hasLightViewPos = false, hasLightColour = false, readsShadowMat = false, hasMainShadow = false;
+            uint32_t lightPosSlot = 0, lightPosAt = 0;
+            for (const dxbc::ConstantRead& r : reads) {
+                if (r.name == "lightViewPos" && !hasLightViewPos) {
+                    hasLightViewPos = true;
+                    lightPosSlot = r.slot;
+                    lightPosAt = r.at;
+                }
+                if (r.name == "lightColour") hasLightColour = true;
+                if (r.name == "cShadowMatrix" || r.name == "cShadowMatrices") readsShadowMat = true;
+                if (r.name == "cShadowMatrices" || r.name == "cShadowTransitions") hasMainShadow = true;
+            }
+            const bool local = hasLightViewPos && hasLightColour;
+            if (local || hasMainShadow) {
+                auto info = std::make_shared<LightPs>();
+                info->role = !local ? ShaderRole::MainLight
+                           : readsShadowMat ? ShaderRole::ShadowedLocal
+                                            : ShaderRole::UnshadowedLocal;
+                snprintf(info->sum, sizeof(info->sum), "%08x-%08x-%08x-%08x", s[0], s[1], s[2], s[3]);
+                if (local) {
+                    info->bytes.assign(static_cast<const uint8_t*>(code), static_cast<const uint8_t*>(code) + len);
+                    if ((lightPosAt & 15u) == 0) {
+                        info->lightPosSlot = lightPosSlot;
+                        info->lightPosReg = lightPosAt / 16u;
+                        info->hasLightPosReg = true;
+                    }
+                }
+                std::lock_guard lock(g_m);
+                g_ps[ps] = std::move(info);
+                return;
+            }
         }
     }
-    std::lock_guard lock(g_m);
-    g_ps[ps] = std::move(info);
+
+    if (maybeAmbient && HasAmbientFresnelPattern(code, len)) {
+        auto info = std::make_shared<LightPs>();
+        info->role = ShaderRole::AmbientIbl;
+        snprintf(info->sum, sizeof(info->sum), "%08x-%08x-%08x-%08x", s[0], s[1], s[2], s[3]);
+        info->bytes.assign(static_cast<const uint8_t*>(code), static_cast<const uint8_t*>(code) + len);
+        std::lock_guard lock(g_m);
+        g_ps[ps] = std::move(info);
+    }
 }
 
 ShaderRole Classify(ID3D11PixelShader* ps) {
@@ -334,31 +540,97 @@ ShaderRole Classify(ID3D11PixelShader* ps) {
     return it == g_ps.end() ? ShaderRole::None : it->second->role;
 }
 
-bool BeforeDraw(ID3D11DeviceContext* c, ID3D11PixelShader* ps, bool cockpitFix) {
-    if (!c || !ps || !cockpitFix) return false;
+void OnFrameStart() {
+    g_outerLightsDrawn[0] = 0;
+    g_outerLightsDrawn[1] = 0;
+}
+
+DrawAction BeforeDraw(ID3D11DeviceContext* c, ID3D11PixelShader* ps, ID3D11Buffer* cb8, int group, const Settings& s) {
+    if (!c || !ps) return DrawAction::Pass;
     std::shared_ptr<LightPs> info;
     {
         std::lock_guard lock(g_m);
         const auto it = g_ps.find(ps);
         if (it != g_ps.end()) info = it->second;
     }
-    if (!info || info->role != ShaderRole::UnshadowedLocal) return false;
+    if (!info) return DrawAction::Pass;
 
-    ID3D11PixelShader* twin = info->cockpitTwin.Get();
-    if (!twin && !info->twinFailed) {
+    // Optional night peripheral light cap (OuterL / OuterR unshadowed local lights only).
+    if (s.enabled && s.maxOuterLights > 0 && info->role == ShaderRole::UnshadowedLocal && (group == 0 || group == 1)) {
+        if (++g_outerLightsDrawn[group] > s.maxOuterLights) return DrawAction::SkipDraw;
+    }
+
+    if (info->role == ShaderRole::AmbientIbl) {
+        if (!s.enabled || !cb8) return DrawAction::Pass;
+        const bool needAmbient = std::fabs(s.ambientF0 - 0.06f) > 1e-3f || std::fabs(s.ambientScale - 1.0f) > 1e-3f;
+        if (!needAmbient) return DrawAction::Pass;
+        ID3D11PixelShader* twin = info->ambientTwin.Get();
+        if (!twin && !info->ambientFailed) {
+            ComPtr<ID3D11Device> dev;
+            c->GetDevice(&dev);
+            if (dev) twin = BuildAmbientTwin(dev.Get(), *info);
+        }
+        if (!twin) return DrawAction::Pass;
+        if (!g_loggedAmbient) {
+            g_loggedAmbient = true;
+            Log("Lighting deferred: ambient IBL active on %s (F0=%.3f, scale=%.2f)",
+                info->sum, s.ambientF0, s.ambientScale);
+        }
+        const LightingCbData cb = BuildCbData(s, false, false);
+        c->UpdateSubresource(cb8, 0, nullptr, &cb, 0, 0);
+        c->PSGetConstantBuffers(8, 1, &g_origCb8);
+        c->PSSetConstantBuffers(8, 1, &cb8);
+        g_restoreCb8 = true;
+        g_origPs = ps;
+        c->PSSetShader(twin, nullptr, 0);
+        g_restorePs = true;
+        return DrawAction::Swapped;
+    }
+
+    if (info->role != ShaderRole::UnshadowedLocal && info->role != ShaderRole::ShadowedLocal) return DrawAction::Pass;
+
+    const bool wantCockpit = s.cockpitLightFix && info->role == ShaderRole::UnshadowedLocal && info->hasLightPosReg;
+    const bool wantSpec = s.enabled && cb8 != nullptr &&
+                          (std::fabs(s.headlightSpecScale - 1.0f) > 1e-3f || s.headlightSpecKnee > 1e-3f);
+    const int idx = (wantCockpit ? 1 : 0) | (wantSpec ? 2 : 0);
+    if (!idx) return DrawAction::Pass;
+
+    ID3D11PixelShader* twin = info->twin[idx].Get();
+    if (!twin && !info->twinFailed[idx]) {
         ComPtr<ID3D11Device> dev;
         c->GetDevice(&dev);
-        if (dev) twin = GetCockpitTwin(dev.Get(), *info);
+        if (dev) twin = BuildLocalTwin(dev.Get(), *info, idx);
     }
-    if (!twin) return false;
-    if (!g_loggedCockpit) {
+    if (!twin && wantCockpit && wantSpec) {
+        // Fallback to cockpit-only if spec patch failed for any reason.
+        twin = info->twin[1].Get();
+        if (!twin && !info->twinFailed[1]) {
+            ComPtr<ID3D11Device> dev;
+            c->GetDevice(&dev);
+            if (dev) twin = BuildLocalTwin(dev.Get(), *info, 1);
+        }
+    }
+    if (!twin) return DrawAction::Pass;
+
+    if (wantSpec && twin != info->twin[1].Get() && cb8) {
+        const LightingCbData cb = BuildCbData(s, false, false);
+        c->UpdateSubresource(cb8, 0, nullptr, &cb, 0, 0);
+        c->PSGetConstantBuffers(8, 1, &g_origCb8);
+        c->PSSetConstantBuffers(8, 1, &cb8);
+        g_restoreCb8 = true;
+        if (!g_loggedSpec) {
+            g_loggedSpec = true;
+            Log("Lighting deferred: headlight specular soft-knee active on %s (scale=%.2f, knee=%.2f)",
+                info->sum, s.headlightSpecScale, s.headlightSpecKnee);
+        }
+    } else if (wantCockpit && !g_loggedCockpit) {
         g_loggedCockpit = true;
-        Log("Lighting: cockpit_light_fix active on light PS %s", info->sum);
+        Log("Lighting deferred: cockpit_light_fix active on %s", info->sum);
     }
     g_origPs = ps;
     c->PSSetShader(twin, nullptr, 0);
     g_restorePs = true;
-    return true;
+    return DrawAction::Swapped;
 }
 
 void AfterDraw(ID3D11DeviceContext* c) {
@@ -367,12 +639,20 @@ void AfterDraw(ID3D11DeviceContext* c) {
         c->PSSetShader(g_origPs.Get(), nullptr, 0);
         g_origPs.Reset();
     }
+    if (g_restoreCb8) {
+        g_restoreCb8 = false;
+        ID3D11Buffer* b = g_origCb8.Get();
+        c->PSSetConstantBuffers(8, 1, &b);
+        g_origCb8.Reset();
+    }
 }
 
 void Shutdown() {
-    g_restorePs = false;
+    g_restorePs = g_restoreCb8 = false;
     g_origPs.Reset();
-    g_loggedCockpit = false;
+    g_origCb8.Reset();
+    g_loggedCockpit = g_loggedSpec = g_loggedAmbient = false;
+    g_outerLightsDrawn[0] = g_outerLightsDrawn[1] = 0;
     std::lock_guard lock(g_m);
     g_ps.clear();
 }
