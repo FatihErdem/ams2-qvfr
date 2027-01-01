@@ -182,7 +182,7 @@ ID3D11PixelShader* BuildLocalTwin(ID3D11Device* dev, LightPs& info, int idx) {
         info.twinFailed[idx] = true;
         return nullptr;
     }
-    const uint32_t extraTemps = withSpec ? 2u : 1u;
+    const uint32_t extraTemps = 2u;
     if (!dclTempsAt || tempCount + extraTemps > 32u) {
         info.twinFailed[idx] = true;
         return nullptr;
@@ -278,6 +278,28 @@ ID3D11PixelShader* BuildLocalTwin(ID3D11Device* dev, LightPs& info, int idx) {
                         continue;
                     }
                 }
+            } else if (isO0 && withCockpit && !(dTok & 0x80000000u)) {
+                out.push_back(in[i] & ~kSat);
+                out.push_back(Dst(kOperandTemp, 0x7u));
+                out.push_back(rK);
+                out.insert(out.end(), in.begin() + (ptrdiff_t)(i + 3), in.begin() + (ptrdiff_t)(i + len));
+                out.insert(out.end(), {kOpMul | (in[i] & kSat) | (8u << 24), dTok, dIdx,
+                                       Src(kOperandTemp, kXyzw), rK,
+                                       Src(kOperandTemp, Swz(0, 0, 0, 0)), rT});
+                ++outputsScaled;
+                i += len;
+                continue;
+            } else if (isO1 && withCockpit && !withSpec && !(dTok & 0x80000000u)) {
+                out.push_back(in[i] & ~kSat);
+                out.push_back(Dst(kOperandTemp, 0x7u));
+                out.push_back(rK);
+                out.insert(out.end(), in.begin() + (ptrdiff_t)(i + 3), in.begin() + (ptrdiff_t)(i + len));
+                out.insert(out.end(), {kOpMul | (in[i] & kSat) | (8u << 24), dTok, dIdx,
+                                       Src(kOperandTemp, kXyzw), rK,
+                                       Src(kOperandTemp, Swz(0, 0, 0, 0)), rT});
+                ++outputsScaled;
+                i += len;
+                continue;
             } else if (isO1 && withSpec && !(dTok & 0x80000000u)) {
                 out.push_back(in[i] & ~kSat);
                 out.push_back(Dst(kOperandTemp, 0x7u));

@@ -230,6 +230,9 @@ ID3D11ShaderResourceView* RunBuiltinBloom(ID3D11DeviceContext* c, ID3D11Buffer* 
     ComPtr<ID3D11ShaderResourceView> sceneSrv;
     c->PSGetShaderResources(1, 1, &sceneSrv);
     if (!sceneSrv) return nullptr;
+    D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
+    sceneSrv->GetDesc(&srvDesc);
+    if (srvDesc.ViewDimension != D3D11_SRV_DIMENSION_TEXTURE2D) return nullptr;
 
     ComPtr<ID3D11Resource> sceneRes;
     sceneSrv->GetResource(&sceneRes);

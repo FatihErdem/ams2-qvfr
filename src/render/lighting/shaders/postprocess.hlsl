@@ -47,11 +47,11 @@ float3 ApplyWhiteBalance(float3 c, float temp) {
     return max(c * gain, 0.0);
 }
 
-float3 LinearToSrgb(float3 c) {
+float3 SrgbToLinear(float3 c) {
     c = saturate(c);
-    float3 lo = c * 12.92;
-    float3 hi = 1.055 * pow(max(c, 1e-6), 1.0 / 2.4) - 0.055;
-    return (c <= 0.0031308) ? lo : hi;
+    float3 lo = c / 12.92;
+    float3 hi = pow(max((c + 0.055) / 1.055, 1e-6), 2.4);
+    return (c <= 0.04045) ? lo : hi;
 }
 
 // Stock AMS2 per-channel Insomniac rational curve (exact match to post_c241e56c).
@@ -97,7 +97,7 @@ float3 TonemapAgX(float3 color) {
     color = pow(color, 1.12);
     float l = dot(color, float3(0.2126, 0.7152, 0.0722));
     color = saturate(l + (color - l) * 1.10);
-    return color;
+    return SrgbToLinear(color);
 }
 
 // Uchimura (GT7 / Gran Turismo Sport) filmic curve with slight hue-preserving blend on peaks.
@@ -132,7 +132,7 @@ float3 TonemapGT7(float3 hdr) {
     float3 norm = hdr * (mappedPeak / max(peak, 1e-5));
     // Blend toward gentle highlight desaturation on very bright headlights.
     float desat = saturate((mappedPeak - 0.75) * 2.5);
-    return LinearToSrgb(lerp(lerp(perCh, norm, 0.35), mappedPeak.xxx, desat * 0.45));
+    return saturate(lerp(lerp(perCh, norm, 0.35), mappedPeak.xxx, desat * 0.45));
 }
 
 // Khronos PBR Neutral tone mapper (minimal hue shift, realistic car paint & tarmac).
@@ -145,14 +145,14 @@ float3 TonemapPbrNeutral(float3 color) {
     color -= offset;
 
     float peak = max(color.r, max(color.g, color.b));
-    if (peak < startCompression) return LinearToSrgb(color);
+    if (peak < startCompression) return saturate(color);
 
     const float d = 1.0 - startCompression;
     float newPeak = 1.0 - d * d / (peak + d - startCompression);
     color *= newPeak / max(peak, 1e-5);
 
     float g = 1.0 - 1.0 / (desaturation * (peak - newPeak) + 1.0);
-    return LinearToSrgb(lerp(color, newPeak.xxx, g));
+    return saturate(lerp(color, newPeak.xxx, g));
 }
 
 float4 PSTonemap(float4 pos : SV_Position, float4 v1 : TEXCOORD0) : SV_Target0 {
@@ -160,7 +160,8 @@ float4 PSTonemap(float4 pos : SV_Position, float4 v1 : TEXCOORD0) : SV_Target0 {
     float gameExp = v1.z;
 
     float useBuiltin = lExposure.w;
-    float2 bloomUv = (useBuiltin > 0.5) ? uv : min(uv, cb0_2.xy);
+    float2 maxUv = (cb0_2.x > 0.01 && cb0_2.y > 0.01) ? cb0_2.xy : float2(1.0, 1.0);
+    float2 bloomUv = (useBuiltin > 0.5) ? min(uv, maxUv) : min(uv, cb0_2.xy);
     float3 bloom = max(tBloomOrSrc.Sample(sLin, bloomUv).rgb, 0.0);
     float3 scene = max(tSceneOrPrev.Sample(sLin, uv).rgb, 0.0);
 
@@ -180,10 +181,12 @@ float4 PSTonemap(float4 pos : SV_Position, float4 v1 : TEXCOORD0) : SV_Target0 {
     else if (mode == 3) mapped = TonemapPbrNeutral(hdr);
     else                mapped = TonemapInsomniac(hdr);
 
-    // Rec.709 luma-preserving saturation & gentle mid-grey contrast (matches AMS2's sRGB-like LUT domain).
+    // Rec.709 luma-preserving saturation & linear mid-grey (0.18) power contrast (matches CHDRProcessing fmt=24 linear output).
     float luma = dot(mapped, float3(0.2126, 0.7152, 0.0722));
     mapped = max(lerp(luma.xxx, mapped, lTonemap.w), 0.0);
-    mapped = saturate((mapped - 0.46) * lTonemap.z + 0.46);
+    if (abs(lTonemap.z - 1.0) > 1e-4) {
+        mapped = saturate(0.18 * pow(max(mapped / 0.18, 1e-6), lTonemap.z));
+    }
 
     // Blend AMS2's 32^3 3D LUT without AMS2's +0.5/32 lifted-black bug.
     float lutW = saturate(cb0_8.y * lColorBloom.y);
@@ -217,13 +220,14 @@ float4 PSBloomDown(VSFullOut i) : SV_Target0 {
     uint w, h;
     tBloomOrSrc.GetDimensions(w, h);
     float2 texel = 1.0 / max(float2(w, h), 1.0);
+    float2 maxUv = (cb0_2.x > 0.01 && cb0_2.y > 0.01) ? cb0_2.xy : float2(1.0, 1.0);
     float2 uv = i.uv;
 
-    float3 c0 = max(tBloomOrSrc.Sample(sLin, uv).rgb, 0.0);
-    float3 c1 = max(tBloomOrSrc.Sample(sLin, uv + float2(-texel.x, -texel.y)).rgb, 0.0);
-    float3 c2 = max(tBloomOrSrc.Sample(sLin, uv + float2( texel.x, -texel.y)).rgb, 0.0);
-    float3 c3 = max(tBloomOrSrc.Sample(sLin, uv + float2(-texel.x,  texel.y)).rgb, 0.0);
-    float3 c4 = max(tBloomOrSrc.Sample(sLin, uv + float2( texel.x,  texel.y)).rgb, 0.0);
+    float3 c0 = max(tBloomOrSrc.Sample(sLin, clamp(uv, 0.0, maxUv)).rgb, 0.0);
+    float3 c1 = max(tBloomOrSrc.Sample(sLin, clamp(uv + float2(-texel.x, -texel.y), 0.0, maxUv)).rgb, 0.0);
+    float3 c2 = max(tBloomOrSrc.Sample(sLin, clamp(uv + float2( texel.x, -texel.y), 0.0, maxUv)).rgb, 0.0);
+    float3 c3 = max(tBloomOrSrc.Sample(sLin, clamp(uv + float2(-texel.x,  texel.y), 0.0, maxUv)).rgb, 0.0);
+    float3 c4 = max(tBloomOrSrc.Sample(sLin, clamp(uv + float2( texel.x,  texel.y), 0.0, maxUv)).rgb, 0.0);
 
     float w0 = 1.0 / (1.0 + dot(c0, float3(0.2126, 0.7152, 0.0722)));
     float w1 = 1.0 / (1.0 + dot(c1, float3(0.2126, 0.7152, 0.0722)));
@@ -248,17 +252,18 @@ float4 PSBloomUp(VSFullOut i) : SV_Target0 {
     uint w, h;
     tBloomOrSrc.GetDimensions(w, h);
     float2 texel = 1.5 / max(float2(w, h), 1.0);
+    float2 maxUv = (cb0_2.x > 0.01 && cb0_2.y > 0.01) ? cb0_2.xy : float2(1.0, 1.0);
     float2 uv = i.uv;
 
     float3 s = 0.0;
-    s += tBloomOrSrc.Sample(sLin, uv + float2(-texel.x, -texel.y)).rgb * 1.0;
-    s += tBloomOrSrc.Sample(sLin, uv + float2( 0.0,     -texel.y)).rgb * 2.0;
-    s += tBloomOrSrc.Sample(sLin, uv + float2( texel.x, -texel.y)).rgb * 1.0;
-    s += tBloomOrSrc.Sample(sLin, uv + float2(-texel.x,  0.0    )).rgb * 2.0;
-    s += tBloomOrSrc.Sample(sLin, uv                             ).rgb * 4.0;
-    s += tBloomOrSrc.Sample(sLin, uv + float2( texel.x,  0.0    )).rgb * 2.0;
-    s += tBloomOrSrc.Sample(sLin, uv + float2(-texel.x,  texel.y)).rgb * 1.0;
-    s += tBloomOrSrc.Sample(sLin, uv + float2( 0.0,      texel.y)).rgb * 2.0;
-    s += tBloomOrSrc.Sample(sLin, uv + float2( texel.x,  texel.y)).rgb * 1.0;
+    s += tBloomOrSrc.Sample(sLin, clamp(uv + float2(-texel.x, -texel.y), 0.0, maxUv)).rgb * 1.0;
+    s += tBloomOrSrc.Sample(sLin, clamp(uv + float2( 0.0,     -texel.y), 0.0, maxUv)).rgb * 2.0;
+    s += tBloomOrSrc.Sample(sLin, clamp(uv + float2( texel.x, -texel.y), 0.0, maxUv)).rgb * 1.0;
+    s += tBloomOrSrc.Sample(sLin, clamp(uv + float2(-texel.x,  0.0    ), 0.0, maxUv)).rgb * 2.0;
+    s += tBloomOrSrc.Sample(sLin, clamp(uv,                              0.0, maxUv)).rgb * 4.0;
+    s += tBloomOrSrc.Sample(sLin, clamp(uv + float2( texel.x,  0.0    ), 0.0, maxUv)).rgb * 2.0;
+    s += tBloomOrSrc.Sample(sLin, clamp(uv + float2(-texel.x,  texel.y), 0.0, maxUv)).rgb * 1.0;
+    s += tBloomOrSrc.Sample(sLin, clamp(uv + float2( 0.0,      texel.y), 0.0, maxUv)).rgb * 2.0;
+    s += tBloomOrSrc.Sample(sLin, clamp(uv + float2( texel.x,  texel.y), 0.0, maxUv)).rgb * 1.0;
     return float4(max(s * (1.0 / 16.0), 0.0), 1.0);
 }

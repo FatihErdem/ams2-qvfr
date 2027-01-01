@@ -549,15 +549,15 @@ int RunLighting() {
         ctx->Draw(3, 0);
         qvfr::lighting::AfterDraw(ctx.Get());
         readback(o0, o1);
-        // Bright orange HDR (4.0, 2.0, 0.5) under AgX should be smoothly rolled off (not clipped to 1.0,1.0,1.0)
-        // and keep original PS restored.
-        check(o0[0] > 0.55f && o0[0] < 0.99f && o0[0] > o0[1] && o0[1] > o0[2] && o0[2] > 0.1f,
-              "PSTonemap (AgX + built-in Karis bloom) smoothly rolls off HDR (4,2,0.5) without clipping");
+        // Bright orange HDR (4.0, 2.0, 0.5) under AgX should be smoothly rolled off in linear [0, 1]
+        // (not clipped to 1.0,1.0,1.0 and not double-gamma'd) and keep original PS restored.
+        check(o0[0] > 0.30f && o0[0] < 0.99f && o0[0] > o0[1] && o0[1] > o0[2] && o0[2] > 0.03f,
+              "PSTonemap (AgX + built-in Karis bloom) rolls off HDR (4,2,0.5) in linear space without clipping");
         ComPtr<ID3D11PixelShader> restored;
         ctx->PSGetShader(&restored, nullptr, nullptr);
         check(restored.Get() == tmPs.Get(), "tonemap original PS restored after draw");
 
-        // Mid-grey sRGB encoding verification for GT7 & PBR Neutral + alternating bloom scratch sizes (16x16 <-> 32x32).
+        // Linear mid-grey (0.18) verification for AgX, GT7 & PBR Neutral + alternating bloom scratch sizes (16x16 <-> 32x32).
         D3D11_TEXTURE2D_DESC midTd = hdrTd;
         std::vector<float> mid16(16 * 16 * 4);
         for (int i = 0; i < 16 * 16; ++i) {
@@ -580,16 +580,25 @@ int RunLighting() {
         ComPtr<ID3D11ShaderResourceView> midSrv32;
         dev->CreateShaderResourceView(midTex32.Get(), nullptr, &midSrv32);
 
-        qvfr::WritableCfg().lighting.tonemapper = qvfr::lighting::Tonemapper::GT7;
         qvfr::WritableCfg().lighting.contrast = 1.0f;
         ID3D11ShaderResourceView* midSrvs16[3] = {bloomSrv.Get(), midSrv16.Get(), lutSrv.Get()};
         ctx->PSSetShaderResources(0, 3, midSrvs16);
+
+        qvfr::WritableCfg().lighting.tonemapper = qvfr::lighting::Tonemapper::AgX;
         qvfr::lighting::BeforeDraw(ctx.Get(), false, 3);
         ctx->Draw(3, 0);
         qvfr::lighting::AfterDraw(ctx.Get());
         readback(o0, o1);
-        check(o0[0] >= 0.35f && o0[0] <= 0.55f && std::fabs(o0[0] - o0[1]) < 1e-3f,
-              "PSTonemap (GT7) encodes linear mid-grey (0.18) into sRGB [0.35, 0.55]");
+        check(o0[0] >= 0.12f && o0[0] <= 0.24f && std::fabs(o0[0] - o0[1]) < 1e-3f,
+              "PSTonemap (AgX) outputs linear mid-grey (0.18) in [0.12, 0.24] (no double-gamma)");
+
+        qvfr::WritableCfg().lighting.tonemapper = qvfr::lighting::Tonemapper::GT7;
+        qvfr::lighting::BeforeDraw(ctx.Get(), false, 3);
+        ctx->Draw(3, 0);
+        qvfr::lighting::AfterDraw(ctx.Get());
+        readback(o0, o1);
+        check(o0[0] >= 0.12f && o0[0] <= 0.24f && std::fabs(o0[0] - o0[1]) < 1e-3f,
+              "PSTonemap (GT7) outputs linear mid-grey (0.18) in [0.12, 0.24] (no double-gamma)");
 
         qvfr::WritableCfg().lighting.tonemapper = qvfr::lighting::Tonemapper::PbrNeutral;
         ID3D11ShaderResourceView* midSrvs32[3] = {bloomSrv.Get(), midSrv32.Get(), lutSrv.Get()};
@@ -598,8 +607,8 @@ int RunLighting() {
         ctx->Draw(3, 0);
         qvfr::lighting::AfterDraw(ctx.Get());
         readback(o0, o1);
-        check(o0[0] >= 0.35f && o0[0] <= 0.55f && std::fabs(o0[0] - o0[1]) < 1e-3f,
-              "PSTonemap (PBR Neutral, 32x32 cached bloom) encodes linear mid-grey into sRGB [0.35, 0.55]");
+        check(o0[0] >= 0.12f && o0[0] <= 0.24f && std::fabs(o0[0] - o0[1]) < 1e-3f,
+              "PSTonemap (PBR Neutral, 32x32 cached bloom) outputs linear mid-grey in [0.12, 0.24]");
 
         // Alternate back to 16x16 to exercise the bloom cache without reallocating.
         ctx->PSSetShaderResources(0, 3, midSrvs16);
@@ -607,7 +616,7 @@ int RunLighting() {
         ctx->Draw(3, 0);
         qvfr::lighting::AfterDraw(ctx.Get());
         readback(o0, o1);
-        check(o0[0] >= 0.35f && o0[0] <= 0.55f,
+        check(o0[0] >= 0.12f && o0[0] <= 0.24f,
               "PSTonemap alternating 32x32 -> 16x16 cached bloom succeeds");
 
         qvfr::lighting::ApplyPreset(qvfr::lighting::Preset::Natural, qvfr::WritableCfg().lighting);

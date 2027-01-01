@@ -290,7 +290,10 @@ bool DumpShaderFiles(const fs::path& dir, const char* category, const ShaderEntr
                                  asmBlob.GetAddressOf())) &&
         asmBlob) {
         if (FILE* f = _wfopen(asmPath.c_str(), L"wb")) {
-            fwrite(asmBlob->GetBufferPointer(), 1, asmBlob->GetBufferSize(), f);
+            const char* text = static_cast<const char*>(asmBlob->GetBufferPointer());
+            size_t len = asmBlob->GetBufferSize();
+            while (len > 0 && text[len - 1] == '\0') --len;
+            fwrite(text, 1, len, f);
             fclose(f);
         }
     }
