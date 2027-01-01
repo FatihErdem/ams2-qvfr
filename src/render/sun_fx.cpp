@@ -1,13 +1,19 @@
 #include "sun_fx.h"
 
+#include <d3d11shader.h>
+#include <d3dcompiler.h>
 #include <intrin.h>
+#include <wrl/client.h>
 
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 #include <mutex>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "clones.h"
@@ -268,6 +274,10 @@ bool g_bonnetOn = true;
 bool g_bonnetOne = false;  // SetBonnetOneImage
 bool g_bonnetProbe = false, g_bonnetProbeKeyDown = false, g_bonnetProbeLogged = false;
 unsigned g_bonnetProbeDraws = 0;
+std::atomic<bool> g_cubeProbe{false};
+bool g_cubeProbeKeyDown = false, g_cubeProbeLogged = false;
+unsigned g_cubeProbeDraws = 0;
+thread_local unsigned t_cubePass = 0;
 ID3D11ShaderResourceView* g_bonnetSrv[2] = {};
 uint64_t g_bonnetFrame[2] = {};
 uint64_t g_frameNo = 0;
@@ -898,6 +908,107 @@ int BonnetProbeBefore(ID3D11DeviceContext* c, ID3D11ShaderResourceView** keep) {
     return image;
 }
 
+struct CubeInput {
+    UINT slot = 0;
+    std::string name;
+};
+struct CubeInputs {
+    std::vector<CubeInput> slots;
+    uint32_t checksum[4] = {};
+};
+std::mutex g_cubeMutex;
+std::unordered_map<ID3D11PixelShader*, std::shared_ptr<const CubeInputs>> g_cubeInputs;
+std::unordered_set<ID3D11PixelShader*> g_cubeShadersLogged;
+
+void NoteCubeInputs(ID3D11PixelShader* ps, const void* code, size_t len) {
+    Microsoft::WRL::ComPtr<ID3D11ShaderReflection> reflection;
+    CubeInputs inputs;
+    D3D11_SHADER_DESC shader{};
+    if (len >= 20 && SUCCEEDED(D3DReflect(code, len, IID_PPV_ARGS(reflection.GetAddressOf()))) &&
+        SUCCEEDED(reflection->GetDesc(&shader))) {
+        for (UINT i = 0; i < shader.BoundResources; ++i) {
+            D3D11_SHADER_INPUT_BIND_DESC b{};
+            if (FAILED(reflection->GetResourceBindingDesc(i, &b)) || b.Type != D3D_SIT_TEXTURE ||
+                (b.Dimension != D3D_SRV_DIMENSION_TEXTURECUBE && b.Dimension != D3D_SRV_DIMENSION_TEXTURECUBEARRAY) ||
+                b.BindPoint >= D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT ||
+                b.BindCount > D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT - b.BindPoint)
+                continue;
+            for (UINT j = 0; j < b.BindCount; ++j) inputs.slots.push_back({b.BindPoint + j, b.Name ? b.Name : "?"});
+        }
+    }
+    std::lock_guard lock(g_cubeMutex);
+    if (inputs.slots.empty()) {
+        g_cubeInputs.erase(ps);
+    } else {
+        memcpy(inputs.checksum, static_cast<const uint8_t*>(code) + 4, sizeof(inputs.checksum));
+        g_cubeInputs[ps] = std::make_shared<CubeInputs>(std::move(inputs));
+    }
+}
+
+bool ReadColorCube(ID3D11ShaderResourceView* view, D3D11_TEXTURE2D_DESC& tex) {
+    D3D11_SHADER_RESOURCE_VIEW_DESC srv{};
+    view->GetDesc(&srv);
+    if (srv.ViewDimension != D3D11_SRV_DIMENSION_TEXTURECUBE && srv.ViewDimension != D3D11_SRV_DIMENSION_TEXTURECUBEARRAY)
+        return false;
+    if (srv.Format == DXGI_FORMAT_R32_FLOAT || srv.Format == DXGI_FORMAT_R16_UNORM ||
+        srv.Format == DXGI_FORMAT_R24_UNORM_X8_TYPELESS || srv.Format == DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS)
+        return false;
+    Microsoft::WRL::ComPtr<ID3D11Resource> resource;
+    view->GetResource(&resource);
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
+    if (!resource || FAILED(resource.As(&texture))) return false;
+    texture->GetDesc(&tex);
+    return (tex.MiscFlags & D3D11_RESOURCE_MISC_TEXTURECUBE) && !(tex.BindFlags & D3D11_BIND_DEPTH_STENCIL);
+}
+
+class CubeProbeDraw {
+    using View = Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>;
+    ID3D11DeviceContext* ctx_;
+    std::vector<std::pair<UINT, View>> kept_;
+
+  public:
+    explicit CubeProbeDraw(ID3D11DeviceContext* c) : ctx_(c) {
+        if (!t_cubePass || c != g_imm.load(std::memory_order_relaxed) || g_dead) return;
+        Protect("CubeProbe", [&] {
+            auto* ps = CurrentPs(c);
+            std::shared_ptr<const CubeInputs> inputs;
+            {
+                std::lock_guard lock(g_cubeMutex);
+                const auto it = g_cubeInputs.find(ps);
+                if (it == g_cubeInputs.end()) return;
+                inputs = it->second;
+            }
+            for (const auto& input : inputs->slots) {
+                View view;
+                D3D11_TEXTURE2D_DESC tex{};
+                c->PSGetShaderResources(input.slot, 1, &view);
+                if (!view || !ReadColorCube(view.Get(), tex)) continue;
+                kept_.emplace_back(input.slot, std::move(view));
+                ID3D11ShaderResourceView* none = nullptr;
+                clones::RawScope raw;
+                c->PSSetShaderResources(input.slot, 1, &none);
+                if (g_cubeShadersLogged.size() < 12 && g_cubeShadersLogged.insert(ps).second) {
+                    const auto& s = inputs->checksum;
+                    Log("Glare probe: color cubemap %s t%u, %ux%u, fmt=%d, flags=0x%X, PS %08x-%08x-%08x-%08x",
+                        input.name.c_str(), input.slot, tex.Width, tex.Height, (int)tex.Format, tex.BindFlags,
+                        s[0], s[1], s[2], s[3]);
+                }
+            }
+            if (!kept_.empty()) ++g_cubeProbeDraws;
+        });
+    }
+    ~CubeProbeDraw() {
+        if (kept_.empty()) return;
+        Protect("CubeProbe restore", [&] {
+            clones::RawScope raw;
+            for (const auto& [slot, view] : kept_) {
+                auto* v = view.Get();
+                ctx_->PSSetShaderResources(slot, 1, &v);
+            }
+        });
+    }
+};
+
 // A draw about to be forwarded whose image comes from outer: the slot bound, or -1.
 int ImageBefore(ID3D11DeviceContext* c, ID3D11ShaderResourceView** keep) {
     if (g_curKind == KindBonnet) return BonnetBefore(c, keep);
@@ -934,6 +1045,7 @@ HRESULT STDMETHODCALLTYPE D_CreatePixelShader(ID3D11Device* dev, const void* cod
             taaviews::OnPixelShaderMade(*out, code, len);  // the game's TAA resolve (focus motion fix)
             windscreen::OnPixelShaderMade(*out, code, len);  // the sharpen and the windscreen layers
             lights::OnPixelShaderMade(*out, code, len);
+            NoteCubeInputs(*out, code, len);
             const int k = Classify(code, len);
             if (k >= 0) {
                 SetKind(*out, kKnown[k].kind);
@@ -1016,6 +1128,7 @@ __forceinline void DrawIndexedBody(ID3D11DeviceContext* c, UINT count, UINT star
     call.count = count;
     call.start = start;
     call.base = base;
+    CubeProbeDraw cube(c);
     ID3D11ShaderResourceView* probeKeep = nullptr;
     // MVR copies inputs to its other views in BeforeDraw, so unbind the image first.
     const int probe = BonnetProbeBefore(c, &probeKeep);
@@ -1100,6 +1213,7 @@ __forceinline void DrawBody(ID3D11DeviceContext* c, UINT count, UINT start) {
     call.kind = mvrpass::DrawCall::Draw;
     call.count = count;
     call.start = start;
+    CubeProbeDraw cube(c);
     ID3D11ShaderResourceView* probeKeep = nullptr;
     const int probe = BonnetProbeBefore(c, &probeKeep);
     const bool mvr = mvrpass::BeforeDraw(c, &call);
@@ -1286,11 +1400,19 @@ void OnFrameStart(ID3D11DeviceContext* ctx, bool enabled) {
             g_bonnetProbeLogged = true;
         }
         g_bonnetProbeDraws = 0;
+        if (g_cubeProbeDraws && !g_cubeProbeLogged) {
+            Log("Glare probe: bypassed color cubemaps on %u eye forward draws in one frame", g_cubeProbeDraws);
+            g_cubeProbeLogged = true;
+        }
+        g_cubeProbeDraws = 0;
         if (ctx && !g_testing) {
             const bool down = (GetAsyncKeyState(VK_RCONTROL) & 0x8000) && (GetAsyncKeyState(VK_SHIFT) & 0x8000) &&
                               (GetAsyncKeyState(VK_F7) & 0x8000);
             if (down && !g_bonnetProbeKeyDown) SetBonnetProbe(!g_bonnetProbe);
             g_bonnetProbeKeyDown = down;
+            const bool cube = (GetAsyncKeyState(VK_RCONTROL) & 0x8000) && (GetAsyncKeyState(VK_F10) & 0x8000);
+            if (cube && !g_cubeProbeKeyDown) SetCubeProbe(!CubeProbeEnabled());
+            g_cubeProbeKeyDown = cube;
         }
         const uint32_t gen = gpu::Generation();
         if (gen != g_gen && !g_testing) {
@@ -1374,6 +1496,18 @@ void SetBonnetProbe(bool on) {
     Log("Paint probe: car-paint scene-image reflection %s", on ? "BYPASSED" : "NORMAL");
 }
 
+bool CubeProbeEnabled() { return g_cubeProbe.load(std::memory_order_relaxed); }
+void BeginCubeProbePass() { ++t_cubePass; }
+void EndCubeProbePass() { --t_cubePass; }
+
+void SetCubeProbe(bool on) {
+    if (g_cubeProbe.exchange(on, std::memory_order_relaxed) == on) return;
+    g_cubeProbeDraws = 0;
+    g_cubeProbeLogged = false;
+    g_cubeShadersLogged.clear();
+    Log("Glare probe: eye forward color cubemaps %s", on ? "BYPASSED" : "NORMAL");
+}
+
 void OnSetTargets(ID3D11DeviceContext* c, UINT n, ID3D11RenderTargetView* const* rtv) {
     if (c != g_imm.load(std::memory_order_relaxed)) return;
     g_curRt0 = n && rtv ? rtv[0] : nullptr;
@@ -1407,7 +1541,9 @@ void LogStats(bool totals) {
 void Shutdown() {
     Protect("Shutdown", [&] {
         SetBonnetProbe(false);
+        SetCubeProbe(false);
         g_bonnetProbeKeyDown = false;
+        g_cubeProbeKeyDown = false;
         g_group = -1;
         g_enabled = false;
         g_imm = nullptr;

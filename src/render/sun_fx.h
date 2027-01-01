@@ -89,6 +89,11 @@ void Shutdown();             // VR_Shutdown: D3D11 objects released (hooks stay)
 void SetBonnetFromOuter(bool on);
 // Render-thread diagnostic: temporarily substitute zero for the car paint's scene-image input.
 void SetBonnetProbe(bool on);
+// Render-thread diagnostic: bypass color cubemap inputs only in eye forward passes.
+void SetCubeProbe(bool on);
+bool CubeProbeEnabled();
+void BeginCubeProbePass();
+void EndCubeProbePass();
 // With SetBonnetFromOuter on: every view's car paint reads the right eye's image. The shaders take the middle of the
 // image for straight ahead, which it is not in the off-centre projections of VR, and each eye is off to its own side:
 // the same spot of the paint then shows parts of the scene far apart in the two eyes (about 13 degrees with eye

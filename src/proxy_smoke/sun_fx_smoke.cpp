@@ -43,8 +43,13 @@ float4 Anchor(float4 p : SV_Position) : SV_Target { return hdr.Load(int2(p.xy), 
 const char kPaintHlsl[] = R"(
 cbuffer COMMON_BUFFER2 : register(b12) { float4 pad0[43]; float4 bonnetReflectionAndClamp; };
 Texture2D<float4> motionBlurMap_tex : register(t1);
+TextureCube<float4> reflectionCube : register(t5);
+SamplerState cubeSampler : register(s0);
 float4 Paint(float4 p : SV_Position) : SV_Target { return motionBlurMap_tex.Load(int3(0, 0, 0)) * bonnetReflectionAndClamp.x; }
 float4 Decoy(float4 p : SV_Position) : SV_Target { return motionBlurMap_tex.Load(int3(0, 0, 0)) * pad0[0].x; }
+float4 Cube(float4 p : SV_Position) : SV_Target {
+    return reflectionCube.SampleLevel(cubeSampler, float3(0, 0, 1), 0) + motionBlurMap_tex.Load(int3(0, 0, 0));
+}
 )";
 
 // The screen dirt's read of the sun mask, as the game's shader: godRayMaskMap_tex in t1 at the pixel's screen UV.
@@ -560,6 +565,57 @@ int RunSunFx() {
             qvfr::sunfx::SetBonnetProbe(false);
             paintGroup(2, 2, paint);
             probeOk = check(out[2], solid(colors[0]), e1) && probeOk;
+
+            ID3DBlob* cubeCode = paintBlob("Cube");
+            ID3D11PixelShader* cube = nullptr;
+            ID3D11Texture2D* faces = nullptr;
+            ID3D11ShaderResourceView* cubeSrv = nullptr;
+            ID3D11SamplerState* sampler = nullptr;
+            D3D11_SAMPLER_DESC samplerDesc{};
+            samplerDesc.AddressU = samplerDesc.AddressV = samplerDesc.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+            samplerDesc.ComparisonFunc = D3D11_COMPARISON_NEVER;
+            samplerDesc.MaxAnisotropy = 1;
+            samplerDesc.MaxLOD = D3D11_FLOAT32_MAX;
+            D3D11_TEXTURE2D_DESC cubeDesc = id;
+            cubeDesc.ArraySize = 6;
+            cubeDesc.MiscFlags = D3D11_RESOURCE_MISC_TEXTURECUBE;
+            D3D11_SUBRESOURCE_DATA initFaces[6];
+            for (auto& f : initFaces) f = {colors[0], sizeof(colors[0]), 0};
+            D3D11_SHADER_RESOURCE_VIEW_DESC cubeView{};
+            cubeView.Format = cubeDesc.Format;
+            cubeView.ViewDimension = D3D11_SRV_DIMENSION_TEXTURECUBE;
+            cubeView.TextureCube.MipLevels = 1;
+            bool cubeOk = cubeCode &&
+                          SUCCEEDED(dev->CreatePixelShader(cubeCode->GetBufferPointer(), cubeCode->GetBufferSize(),
+                                                           nullptr, &cube)) &&
+                          SUCCEEDED(dev->CreateTexture2D(&cubeDesc, initFaces, &faces)) &&
+                          SUCCEEDED(dev->CreateShaderResourceView(faces, &cubeView, &cubeSrv)) &&
+                          SUCCEEDED(dev->CreateSamplerState(&samplerDesc, &sampler));
+            if (cubeOk) {
+                const float baseline[] = {1, 0, 1};
+                ctx->PSSetSamplers(0, 1, &sampler);
+                ctx->PSSetShaderResources(5, 1, &cubeSrv);
+                qvfr::sunfx::SetCubeProbe(true);
+                paintGroup(0, 2, cube);  // outside a forward pass: the normal cube
+                cubeOk = check(out[0], solid(baseline), e1);
+                qvfr::sunfx::BeginCubeProbePass();
+                paintGroup(0, 2, cube);
+                qvfr::sunfx::EndCubeProbePass();
+                cubeOk = check(out[0], solid(colors[2]), e1) && cubeOk;
+                ID3D11ShaderResourceView* now = nullptr;
+                ctx->PSGetShaderResources(5, 1, &now);
+                cubeOk = now == cubeSrv && cubeOk;
+                if (now) now->Release();
+                ID3D11ShaderResourceView* none = nullptr;
+                ctx->PSSetShaderResources(5, 1, &none);
+                qvfr::sunfx::SetCubeProbe(false);
+            }
+            for (IUnknown* u : {(IUnknown*)cubeCode, (IUnknown*)cube, (IUnknown*)faces, (IUnknown*)cubeSrv,
+                                (IUnknown*)sampler})
+                if (u) u->Release();
+            printf("Cubemap glare probe check %s: only the cube contribution is removed; binding restored\n",
+                   cubeOk ? "OK" : "FAILED");
+            probeOk = probeOk && cubeOk;
             bonnetOk = bonnetOk && oneOk && restored && probeOk;
         }
         snprintf(bonnetText, sizeof(bonnetText),

@@ -35,9 +35,8 @@ struct LightPs {
     uint32_t lightPosSlot = 0;
     uint32_t lightPosReg = 0;
     bool hasLightPosReg = false;
-    // Indexed by (withSpec ? 2 : 0) | (withCockpit ? 1 : 0) so live toggling either flag selects the right twin.
-    ComPtr<ID3D11PixelShader> twin[4];
-    bool twinFailed[4] = {};
+    ComPtr<ID3D11PixelShader> twin[8];  // bits: cockpit, specular, diffuse probe
+    bool twinFailed[8] = {};
 };
 
 std::mutex g_m;
@@ -48,6 +47,7 @@ std::atomic<DWORD> g_phase2Tid{0};
 bool g_inPhase2 = false;
 bool g_specOn = true;  // live Right Ctrl + F8 A/B toggle for headlight specular soft-knee
 bool g_f8WasDown = false;
+bool g_diffuseProbe = false, g_f9WasDown = false, g_loggedDiffuse = false;
 
 bool g_restorePs = false;
 ComPtr<ID3D11PixelShader> g_origPs;
@@ -68,7 +68,7 @@ struct Probe {
     std::vector<ProbeSpan> spans;
     uint32_t used = 0;
     bool pending = false, incomplete = false;
-    bool cockpit = false, spec = false;
+    bool cockpit = false, spec = false, diffuseBypassed = false;
 };
 Probe g_probe;
 std::atomic<bool> g_recording{false};
@@ -151,8 +151,9 @@ void ResolveProbe() {
             t.ms += ms;
         }
     }
-    Log("Lights probe (1 frame, cockpit_light_fix=%d, spec=%s, ts=%u%s):", (int)g_probe.cockpit,
-        g_probe.spec ? "ON" : "OFF", g_probe.used, g_probe.incomplete ? ", incomplete" : "");
+    Log("Lights probe (1 frame, cockpit_light_fix=%d, spec=%s, diffuse=%s, ts=%u%s):", (int)g_probe.cockpit,
+        g_probe.spec ? "ON" : "OFF", g_probe.diffuseBypassed ? "BYPASSED" : "NORMAL", g_probe.used,
+        g_probe.incomplete ? ", incomplete" : "");
     constexpr const char* kEyes[] = {"OuterL", "OuterR", "FocusL", "FocusR"};
     for (int i = 0; i < 4; ++i) {
         const auto& e = eyes[i];
@@ -171,7 +172,7 @@ void ResolveProbe() {
 }
 
 void UpdateActive() {
-    const bool on = Cfg().cockpitLightFix || g_specOn;
+    const bool on = Cfg().cockpitLightFix || g_specOn || g_diffuseProbe;
     g_enabled.store(on, std::memory_order_relaxed);
     g_active.store((on || Probing()) && g_inPhase2, std::memory_order_relaxed);
 }
@@ -180,10 +181,11 @@ void UpdateActive() {
 // - withCockpit: fades o0.xyz & o1.xyz inside cockpit (1.5..2.1 m), preserving overhead lamps (worldDeltaY >= 2.5 m).
 // - withSpec: applies soft-knee compression to o1.xyz (specular) only: o1' = (o1 * 0.40) / (1.0 + o1 * 0.60),
 //   taming harsh blinding headlight reflections on cars ahead and asphalt while keeping diffuse (o0.xyz) at 100%.
-ID3D11PixelShader* BuildTwin(ID3D11Device* dev, LightPs& info, bool withCockpit, bool withSpec) {
+ID3D11PixelShader* BuildTwin(ID3D11Device* dev, LightPs& info, int idx) {
+    bool withCockpit = (idx & 1) != 0;
+    const bool withSpec = (idx & 2) != 0;
+    const bool withDiffuseProbe = (idx & 4) != 0;
     if (withCockpit && (!info.hasLightPosReg || info.shadowed)) withCockpit = false;
-    const int idx = (withSpec ? 2 : 0) | (withCockpit ? 1 : 0);
-    if (!idx) return nullptr;
     ComPtr<ID3D11PixelShader>& slot = info.twin[idx];
     bool& failed = info.twinFailed[idx];
     if (slot) return slot.Get();
@@ -207,7 +209,7 @@ ID3D11PixelShader* BuildTwin(ID3D11Device* dev, LightPs& info, bool withCockpit,
 
     uint32_t tempCount = 0;
     size_t dclTempsAt = 0;
-    bool hasCb12 = false;
+    bool hasCb12 = false, hasDiffuse = false;
     for (size_t i = 2; i < nTok;) {
         const uint32_t len = InstrLength(in.data() + i, nTok - i);
         if (!len || i + len > nTok) {
@@ -220,18 +222,21 @@ ID3D11PixelShader* BuildTwin(ID3D11Device* dev, LightPs& info, bool withCockpit,
             dclTempsAt = i;
         } else if (op == kOpDclConstantBuffer && len >= 4 && in[i + 2] == 12u && in[i + 3] >= 7u) {
             hasCb12 = true;
+        } else if (op == kOpDclOutput && len == 3 && in[i + 2] == 0 &&
+                   (in[i + 1] & ~0x80u) == Dst(2u, 7u)) {
+            hasDiffuse = true;
         } else if (!IsDeclaration(op)) {
             break;
         }
         i += len;
     }
     if (withCockpit && !hasCb12) withCockpit = false;
-    if (!withCockpit && !withSpec) {
+    if ((!withCockpit && !withSpec && !withDiffuseProbe) || (withDiffuseProbe && !hasDiffuse)) {
         failed = true;
         return nullptr;
     }
-    const uint32_t extraTemps = withSpec ? 2u : 1u;
-    if (!dclTempsAt || tempCount + extraTemps > 32u) {
+    const uint32_t extraTemps = withSpec ? 2u : withCockpit ? 1u : 0u;
+    if (extraTemps && (!dclTempsAt || tempCount + extraTemps > 32u)) {
         failed = true;
         return nullptr;
     }
@@ -244,6 +249,7 @@ ID3D11PixelShader* BuildTwin(ID3D11Device* dev, LightPs& info, bool withCockpit,
     };
     constexpr uint32_t kSat = 1u << 13;
     constexpr uint32_t kOpMax = 0x34u;
+    constexpr uint32_t kOpRet = 0x3Eu, kOpRetC = 0x3Fu, kOpLabel = 0x2Cu;
 
     auto emitSpecRollOff = [&](std::vector<uint32_t>& out, uint32_t origOp, uint32_t dTok, uint32_t dIdx) {
         // rK.xyz holds the raw (or cockpit-faded) specular output.
@@ -307,6 +313,7 @@ ID3D11PixelShader* BuildTwin(ID3D11Device* dev, LightPs& info, bool withCockpit,
     bool depthCaptured = false;
     int outputsScaled = 0;
     int specPatched = 0;
+    int diffusePatched = 0;
 
     for (size_t i = 2; i < nTok;) {
         const uint32_t len = InstrLength(in.data() + i, nTok - i);
@@ -328,6 +335,17 @@ ID3D11PixelShader* BuildTwin(ID3D11Device* dev, LightPs& info, bool withCockpit,
             out.push_back(rT);
             out.push_back(kSrcImm1);
             out.push_back(kFloatOne);
+        }
+        if (withDiffuseProbe) {
+            if (op == kOpRetC || op == kOpLabel || op == kOpInterfaceCall) {
+                failed = true;
+                return nullptr;
+            }
+            if (op == kOpRet) {
+                // MRT0 RGB only; a clear before returning preserves MRT0 alpha and all other targets.
+                out.insert(out.end(), {kOpMov | (5u << 24), Dst(2u, 7u), 0u, kSrcImm1, 0u});
+                ++diffusePatched;
+            }
         }
 
         // Intercept writes to o0.xyz (diffuse) and o1.xyz (specular).
@@ -503,11 +521,12 @@ ID3D11PixelShader* BuildTwin(ID3D11Device* dev, LightPs& info, bool withCockpit,
         i += len;
     }
 
-    if ((withCockpit && (!depthCaptured || outputsScaled == 0)) && (!withSpec || specPatched == 0)) {
+    if ((withDiffuseProbe && !diffusePatched) ||
+        (withCockpit && (!depthCaptured || outputsScaled == 0) && (!withSpec || !specPatched) && !diffusePatched)) {
         failed = true;
         return nullptr;
     }
-    if (outputsScaled == 0 && specPatched == 0) {
+    if (!outputsScaled && !specPatched && !diffusePatched) {
         failed = true;
         return nullptr;
     }
@@ -522,8 +541,8 @@ ID3D11PixelShader* BuildTwin(ID3D11Device* dev, LightPs& info, bool withCockpit,
         failed = true;
         return nullptr;
     }
-    Log("Lights: created twin PS %s (shadowed=%d, cockpit=%d, spec=%d, o1Patched=%d)",
-        info.sum, (int)info.shadowed, (int)withCockpit, (int)withSpec, specPatched);
+    Log("Lights: created twin PS %s (shadowed=%d, cockpit=%d, spec=%d, o1Patched=%d, diffuseProbe=%d)",
+        info.sum, (int)info.shadowed, (int)withCockpit, (int)withSpec, specPatched, diffusePatched);
     return slot.Get();
 }
 
@@ -590,6 +609,14 @@ void SetSpecular(bool on) {
     UpdateActive();
 }
 
+void SetDiffuseProbe(bool on) {
+    if (on == g_diffuseProbe) return;
+    g_diffuseProbe = on;
+    g_loggedDiffuse = false;
+    UpdateActive();
+    Log("Glare probe: local deferred diffuse %s", on ? "BYPASSED" : "NORMAL");
+}
+
 bool Probing() { return g_recording.load(std::memory_order_relaxed); }
 
 void RequestProbe(ID3D11DeviceContext* imm) {
@@ -610,6 +637,7 @@ void RequestProbe(ID3D11DeviceContext* imm) {
     g_probe.incomplete = false;
     g_probe.cockpit = Cfg().cockpitLightFix;
     g_probe.spec = g_specOn;
+    g_probe.diffuseBypassed = g_diffuseProbe;
     imm->Begin(g_probe.disjoint.Get());
     g_recording.store(true, std::memory_order_relaxed);
 }
@@ -650,6 +678,9 @@ void OnFrameStart(ID3D11DeviceContext* imm) {
         Log("Lights: headlight specular soft-knee -> %s", on ? "ON" : "OFF");
     }
     g_f8WasDown = f8;
+    const bool f9 = (GetAsyncKeyState(VK_F9) & 0x8000) && (GetAsyncKeyState(VK_RCONTROL) & 0x8000);
+    if (f9 && !g_f9WasDown) SetDiffuseProbe(!g_diffuseProbe);
+    g_f9WasDown = f9;
     const bool f7 = (GetAsyncKeyState(VK_F7) & 0x8000) && (GetAsyncKeyState(VK_RCONTROL) & 0x8000);
     if (f7 && !g_f7WasDown && !(GetAsyncKeyState(VK_SHIFT) & 0x8000)) {
         RequestProbe(imm);
@@ -681,7 +712,7 @@ void BeforeDraw(ID3D11DeviceContext* c) {
     const bool wantCockpit = Cfg().cockpitLightFix;
     const bool wantSpec = g_specOn;
     const bool probing = Probing() && c == g_probe.ctx && g_probeGroup >= 0;
-    if (!probing && !wantCockpit && !wantSpec) return;
+    if (!probing && !wantCockpit && !wantSpec && !g_diffuseProbe) return;
 
     ComPtr<ID3D11PixelShader> ps;
     c->PSGetShader(&ps, nullptr, nullptr);
@@ -701,20 +732,25 @@ void BeforeDraw(ID3D11DeviceContext* c) {
     }
     if (!info || info->mainLight) return;
     const bool effCockpit = wantCockpit && !info->shadowed && info->hasLightPosReg;
-    const int idx = (wantSpec ? 2 : 0) | (effCockpit ? 1 : 0);
-    if (!idx) return;
-
-    ID3D11PixelShader* twin = info->twin[idx].Get();
-    if (!twin && !info->twinFailed[idx]) {
+    const int normal = (wantSpec ? 2 : 0) | (effCockpit ? 1 : 0);
+    const auto findTwin = [&](int idx) -> ID3D11PixelShader* {
+        if (!idx || info->twinFailed[idx]) return nullptr;
+        if (info->twin[idx]) return info->twin[idx].Get();
         ComPtr<ID3D11Device> dev;
         c->GetDevice(&dev);
-        if (dev) twin = BuildTwin(dev.Get(), *info, effCockpit, wantSpec);
+        return dev ? BuildTwin(dev.Get(), *info, idx) : nullptr;
+    };
+    ID3D11PixelShader* twin = g_diffuseProbe ? findTwin(normal | 4) : nullptr;
+    if (twin && !g_loggedDiffuse) {
+        g_loggedDiffuse = true;
+        Log("Glare probe: zeroed local deferred diffuse RGB on PS %s (shadowed=%d)", info->sum, (int)info->shadowed);
     }
+    if (!twin) twin = findTwin(normal);
     if (twin) {
         if (wantSpec && !g_loggedSpec) {
             g_loggedSpec = true;
             Log("Lights: headlight specular soft-knee active on %s (shadowed=%d)", info->sum, (int)info->shadowed);
-        } else if (!wantSpec && !g_loggedCockpit) {
+        } else if (effCockpit && !wantSpec && !g_loggedCockpit) {
             g_loggedCockpit = true;
             Log("Lights: cockpit_light_fix active on %s", info->sum);
         }
@@ -743,6 +779,7 @@ void Shutdown() {
     g_phase2Tid.store(0, std::memory_order_relaxed);
     g_inPhase2 = false;
     g_specOn = true;
+    g_diffuseProbe = g_f9WasDown = g_loggedDiffuse = false;
     g_f8WasDown = false;
     g_f7WasDown = false;
     g_recording.store(false, std::memory_order_relaxed);

@@ -594,7 +594,8 @@ struct ProfTask {
     bool liveTrack = false;  // a focus group's CLiveTrackRender (its writes are focus's live track map)
     bool track = false;      // any group's CLiveTrackRender
     mirrors::Task mirror = mirrors::Task::None;
-    bool phase2 = false;  // CPhase2Render
+    bool phase2 = false;        // CPhase2Render
+    bool forwardColor = false;  // CPhase3Render or CForwardRender
     char name[48] = "";
     mutable std::atomic<uint64_t> ticks{0}, calls{0};
     mutable std::atomic<uint64_t> gapTicks{0};  // render thread: from the end of its previous task to this one's start
@@ -1054,10 +1055,14 @@ void __fastcall RunTask(uint8_t* task) {
     const int ltTask = ltRender && lightsProbe ? lights::BeginTask(prof->name, prof->group) : -1;
     const bool ltPhase2 = ltRender && prof->phase2 && prof->group >= OuterL && prof->group <= FocusR;
     if (ltPhase2) lights::BeginPhase2(prof->group - OuterL);
+    const bool cubeProbe = lt && lt->forwardColor && sunfx::CubeProbeEnabled() &&
+                           GetCurrentThreadId() == g_renderTid.load(std::memory_order_relaxed);
+    if (cubeProbe) sunfx::BeginCubeProbePass();
     {
         hookprof::Orig o;
         (*(ExecuteFn**)task)[kExecuteSlot](task);
     }
+    if (cubeProbe) sunfx::EndCubeProbePass();
     if (ltPhase2) lights::EndPhase2();
     if (ltTask >= 0) lights::EndTask(ltTask);
     if (eyeTask) eyeconsts::TaskEnd();
@@ -1201,6 +1206,7 @@ void NameTask(ProfTask& e) {
     e.track = !strcmp(e.name, "CLiveTrackRender");
     e.liveTrack = e.group >= FocusL && e.track;
     e.phase2 = !strcmp(e.name, "CPhase2Render");
+    e.forwardColor = !strcmp(e.name, "CPhase3Render") || !strcmp(e.name, "CForwardRender");
 }
 // The task's class name from vtable +0x30 (the executor calls it before Execute), under SEH.
 bool TaskClassName(void* task, char* out, size_t n) {

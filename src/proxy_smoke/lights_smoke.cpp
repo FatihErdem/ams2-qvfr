@@ -311,6 +311,19 @@ int RunCockpitLights() {
     check(std::fabs(o0[0] - 0.8f) < 1e-3f && std::fabs(o1[0] - 0.8f) < 1e-3f,
           "cockpit depth 1.0 m + overhead lamp (worldY=+4 m, 45 deg pitched head) -> 100% preserved");
 
+    qvfr::lights::SetDiffuseProbe(true);
+    evalCase(3.0f, carLight, idViewI, o0, o1);
+    check(o0[0] == 0 && o0[1] == 0 && o0[2] == 0 && o0[3] == 1 && std::fabs(o1[0] - 0.8f) < 1e-3f,
+          "diffuse bypass clears only MRT0 RGB, preserving alpha and specular");
+    qvfr::lights::SetSpecular(true);
+    evalCase(3.0f, carLight, idViewI, o0, o1);
+    const float softened = 0.8f * 0.4f / (1.0f + 0.8f * 0.6f);
+    check(o0[0] == 0 && o0[3] == 1 && std::fabs(o1[0] - softened) < 1e-3f,
+          "diffuse bypass composes with the independent specular toggle");
+    qvfr::lights::SetDiffuseProbe(false);
+    evalCase(3.0f, carLight, idViewI, o0, o1);
+    check(std::fabs(o0[0] - 0.8f) < 1e-3f && std::fabs(o1[0] - softened) < 1e-3f,
+          "restoring diffuse leaves specular mode unchanged");
     qvfr::lights::EndPhase2();
 
     qvfr::WritableCfg().cockpitLightFix = false;
