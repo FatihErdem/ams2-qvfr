@@ -86,7 +86,7 @@ struct PSOut {
 };
 PSOut main(float4 pos : SV_Position, float4 v1 : TEXCOORD0, float4 v2 : TEXCOORD1) {
     float nd = v2.x / v2.w;
-    float3 c = lightColour.rgb + 0.0 * (lightViewPos.x + cShadowMatrix[0].x + viewI[0].x + nd);
+    float3 c = lightColour.rgb + 1e-6 * (lightViewPos.x + cShadowMatrix[0].x + viewI[0].x + nd);
     PSOut o;
     o.o0 = float4(c, 1.0);
     o.o1 = float4(c * 4.0, 1.0);
@@ -113,13 +113,22 @@ PSOut main(float4 pos : SV_Position, float4 v1 : TEXCOORD0, float4 v2 : TEXCOORD
 }
 )";
 
-// Mirrors AMS2 CPhase3Render cubemap PS with hardcoded 1.6x boost.
+// Mirrors AMS2 CPhase3Render cubemap PS with hardcoded 1.6x boost (both xyzw and yzw immediate4 layouts).
 const char* kCubeReflPsSrc = R"(
 TextureCube<float4> environmentMap_tex : register(t0);
 SamplerState s0 : register(s0);
 float4 main(float4 pos : SV_Position, float4 v1 : TEXCOORD0, float4 v2 : TEXCOORD1) : SV_Target0 {
     float3 r = environmentMap_tex.Sample(s0, float3(0, 1, 0)).rgb * 1.6;
     return float4(r, 1.0);
+}
+)";
+const char* kCubeReflYzwPsSrc = R"(
+TextureCube<float4> environmentMap_tex : register(t0);
+SamplerState s0 : register(s0);
+float4 main(float4 pos : SV_Position, float4 v1 : TEXCOORD0, float4 v2 : TEXCOORD1) : SV_Target0 {
+    float3 s = environmentMap_tex.Sample(s0, float3(0, 1, 0)).rgb;
+    float4 v = float4(0.0, s) * float4(0.0, 1.6, 1.6, 1.6);
+    return v;
 }
 )";
 
@@ -153,20 +162,22 @@ float4 main(float4 pos : SV_Position, float4 v1 : TEXCOORD0, float4 v2 : TEXCOOR
 }
 )";
 
-// Mirrors AMS2 CHDRProcessing temporal exposure adaptation PS.
+// Mirrors AMS2 CHDRProcessing temporal exposure adaptation PS (empty input sig, cb0[25].y = convergenceFactor).
 const char* kAdaptPsSrc = R"(
 Texture2D<float4> luminanceInput_tex : register(t0);
 Texture2D<float4> luminanceConvergence_tex : register(t1);
 SamplerState s0 : register(s0);
 cbuffer AdaptCB : register(b0) {
     float4 pad[25];
-    float4 convergenceRow; // .y = convergenceFactor
+    float pad25x;
+    float convergenceFactor;
+    float2 pad25zw;
 };
-float4 main(float4 pos : SV_Position, float4 v1 : TEXCOORD0, float4 v2 : TEXCOORD1) : SV_Target0 {
-    float prev = luminanceConvergence_tex.Sample(s0, float2(0.5, 0.5)).x;
-    float cur  = luminanceInput_tex.Sample(s0, float2(0.5, 0.5)).x;
-    float k = convergenceRow.y;
-    return float4(lerp(prev, cur, k), 0.0, 0.0, 1.0);
+float4 main() : SV_Target0 {
+    float2 prev = luminanceConvergence_tex.Sample(s0, float2(0.5, 0.5)).xy;
+    float2 cur  = luminanceInput_tex.Sample(s0, float2(0.5, 0.5)).xy;
+    float k = convergenceFactor;
+    return float4(lerp(prev, cur, k), 0.0, 1.0);
 }
 )";
 
@@ -225,11 +236,11 @@ int RunLighting() {
         if (!ok) ++failures;
     };
 
-    ComPtr<ID3DBlob> vsBlob, unshBlob, shadBlob, ambBlob, cubeBlob, tmBlob, adaptBlob;
+    ComPtr<ID3DBlob> vsBlob, unshBlob, shadBlob, ambBlob, cubeBlob, cubeYzwBlob, tmBlob, adaptBlob;
     if (!Compile(kVsSrc, "vs_5_0", vsBlob) || !Compile(kUnshadowedPsSrc, "ps_5_0", unshBlob) ||
         !Compile(kShadowedPsSrc, "ps_5_0", shadBlob) || !Compile(kAmbientPsSrc, "ps_5_0", ambBlob) ||
-        !Compile(kCubeReflPsSrc, "ps_5_0", cubeBlob) || !Compile(kTonemapPsSrc, "ps_5_0", tmBlob) ||
-        !Compile(kAdaptPsSrc, "ps_5_0", adaptBlob))
+        !Compile(kCubeReflPsSrc, "ps_5_0", cubeBlob) || !Compile(kCubeReflYzwPsSrc, "ps_5_0", cubeYzwBlob) ||
+        !Compile(kTonemapPsSrc, "ps_5_0", tmBlob) || !Compile(kAdaptPsSrc, "ps_5_0", adaptBlob))
         return 1;
 
     ComPtr<ID3D11VertexShader> vs;
@@ -261,10 +272,13 @@ int RunLighting() {
     qvfr::lighting::OnFrameStart(ctx.Get());
     check(qvfr::lighting::Enabled() && !qvfr::lighting::Active(), "enabled config keeps Active() false outside Phase2/HDR");
 
-    // Reflection 1.6x cubemap filter check.
+    // Reflection 1.6x cubemap filter check (both {1.6,1.6,1.6,0} and {0,1.6,1.6,1.6} layouts).
     std::vector<uint8_t> reflPatched;
     const bool didPatchRefl = qvfr::lighting::FilterPixelShader(cubeBlob->GetBufferPointer(), cubeBlob->GetBufferSize(), reflPatched);
     check(didPatchRefl && !reflPatched.empty(), "reflections::FilterPixelShader patches 1.6x cubemap shader");
+    std::vector<uint8_t> reflYzwPatched;
+    const bool didPatchReflYzw = qvfr::lighting::FilterPixelShader(cubeYzwBlob->GetBufferPointer(), cubeYzwBlob->GetBufferSize(), reflYzwPatched);
+    check(didPatchReflYzw && !reflYzwPatched.empty(), "reflections::FilterPixelShader patches {0,1.6,1.6,1.6} cubemap shader");
     std::vector<uint8_t> nonCubePatched;
     check(!qvfr::lighting::FilterPixelShader(unshBlob->GetBufferPointer(), unshBlob->GetBufferSize(), nonCubePatched),
           "reflections::FilterPixelShader ignores non-cubemap shader");
@@ -339,11 +353,11 @@ int RunLighting() {
     ComPtr<ID3D11ShaderResourceView> lutSrv;
     dev->CreateShaderResourceView(lutTex.Get(), nullptr, &lutSrv);
 
-    // 1x1 luminance textures for PSAdapt (+50.0 current, 0.0 prev).
+    // 1x1 luminance textures for PSAdapt (+50.0, 0.75 current, 0.0, 0.25 prev).
     D3D11_TEXTURE2D_DESC lumTd = hdrTd;
     lumTd.Width = 1; lumTd.Height = 1;
-    float lumCurPx[4] = {50.0f, 0.0f, 0.0f, 1.0f};
-    float lumPrevPx[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+    float lumCurPx[4] = {50.0f, 0.75f, 0.0f, 1.0f};
+    float lumPrevPx[4] = {0.0f, 0.25f, 0.0f, 1.0f};
     D3D11_SUBRESOURCE_DATA lumCurSub{lumCurPx, 16, 0};
     D3D11_SUBRESOURCE_DATA lumPrevSub{lumPrevPx, 16, 0};
     ComPtr<ID3D11Texture2D> lumCurTex, lumPrevTex;
@@ -489,7 +503,7 @@ int RunLighting() {
     const int hdrTok = qvfr::lighting::BeginTask("CHDRProcessing", 0, false, true);
     check(qvfr::lighting::Active(), "Active() true inside CHDRProcessing");
 
-    // Bounded adaptation: prev=0.0, cur=+50.0, k=1.0 -> clamped to exposureMax (4.5).
+    // Bounded adaptation: prev=(0.0, 0.25), cur=(+50.0, 0.75), k=1.0 -> x clamped to exposureMax (3.5), y preserved (0.75).
     {
         float adaptData[26 * 4] = {};
         adaptData[25 * 4 + 1] = 1.0f;  // convergenceFactor = 1.0
@@ -505,8 +519,8 @@ int RunLighting() {
         ctx->Draw(3, 0);
         qvfr::lighting::AfterDraw(ctx.Get());
         readback(o0, o1);
-        check(std::fabs(o0[0] - qvfr::WritableCfg().lighting.exposureMax) < 1e-2f,
-              "PSAdapt clamps extreme luminance (+50.0 -> exposureMax=4.5)");
+        check(std::fabs(o0[0] - qvfr::WritableCfg().lighting.exposureMax) < 1e-2f && std::fabs(o0[1] - 0.75f) < 1e-2f,
+              "PSAdapt clamps extreme luminance (+50.0 -> exposureMax=3.5) and preserves .y");
     }
 
     // Tonemap AgX with built-in Karis bloom (game bloom texture is empty).
@@ -542,6 +556,62 @@ int RunLighting() {
         ComPtr<ID3D11PixelShader> restored;
         ctx->PSGetShader(&restored, nullptr, nullptr);
         check(restored.Get() == tmPs.Get(), "tonemap original PS restored after draw");
+
+        // Mid-grey sRGB encoding verification for GT7 & PBR Neutral + alternating bloom scratch sizes (16x16 <-> 32x32).
+        D3D11_TEXTURE2D_DESC midTd = hdrTd;
+        std::vector<float> mid16(16 * 16 * 4);
+        for (int i = 0; i < 16 * 16; ++i) {
+            mid16[i * 4 + 0] = 0.18f; mid16[i * 4 + 1] = 0.18f; mid16[i * 4 + 2] = 0.18f; mid16[i * 4 + 3] = 1.0f;
+        }
+        D3D11_SUBRESOURCE_DATA mid16Sub{mid16.data(), 16 * 16, 0};
+        ComPtr<ID3D11Texture2D> midTex16;
+        dev->CreateTexture2D(&midTd, &mid16Sub, &midTex16);
+        ComPtr<ID3D11ShaderResourceView> midSrv16;
+        dev->CreateShaderResourceView(midTex16.Get(), nullptr, &midSrv16);
+
+        midTd.Width = 32; midTd.Height = 32;
+        std::vector<float> mid32(32 * 32 * 4);
+        for (int i = 0; i < 32 * 32; ++i) {
+            mid32[i * 4 + 0] = 0.18f; mid32[i * 4 + 1] = 0.18f; mid32[i * 4 + 2] = 0.18f; mid32[i * 4 + 3] = 1.0f;
+        }
+        D3D11_SUBRESOURCE_DATA mid32Sub{mid32.data(), 32 * 16, 0};
+        ComPtr<ID3D11Texture2D> midTex32;
+        dev->CreateTexture2D(&midTd, &mid32Sub, &midTex32);
+        ComPtr<ID3D11ShaderResourceView> midSrv32;
+        dev->CreateShaderResourceView(midTex32.Get(), nullptr, &midSrv32);
+
+        qvfr::WritableCfg().lighting.tonemapper = qvfr::lighting::Tonemapper::GT7;
+        qvfr::WritableCfg().lighting.contrast = 1.0f;
+        ID3D11ShaderResourceView* midSrvs16[3] = {bloomSrv.Get(), midSrv16.Get(), lutSrv.Get()};
+        ctx->PSSetShaderResources(0, 3, midSrvs16);
+        qvfr::lighting::BeforeDraw(ctx.Get(), false, 3);
+        ctx->Draw(3, 0);
+        qvfr::lighting::AfterDraw(ctx.Get());
+        readback(o0, o1);
+        check(o0[0] >= 0.35f && o0[0] <= 0.55f && std::fabs(o0[0] - o0[1]) < 1e-3f,
+              "PSTonemap (GT7) encodes linear mid-grey (0.18) into sRGB [0.35, 0.55]");
+
+        qvfr::WritableCfg().lighting.tonemapper = qvfr::lighting::Tonemapper::PbrNeutral;
+        ID3D11ShaderResourceView* midSrvs32[3] = {bloomSrv.Get(), midSrv32.Get(), lutSrv.Get()};
+        ctx->PSSetShaderResources(0, 3, midSrvs32);
+        qvfr::lighting::BeforeDraw(ctx.Get(), false, 3);
+        ctx->Draw(3, 0);
+        qvfr::lighting::AfterDraw(ctx.Get());
+        readback(o0, o1);
+        check(o0[0] >= 0.35f && o0[0] <= 0.55f && std::fabs(o0[0] - o0[1]) < 1e-3f,
+              "PSTonemap (PBR Neutral, 32x32 cached bloom) encodes linear mid-grey into sRGB [0.35, 0.55]");
+
+        // Alternate back to 16x16 to exercise the bloom cache without reallocating.
+        ctx->PSSetShaderResources(0, 3, midSrvs16);
+        qvfr::lighting::BeforeDraw(ctx.Get(), false, 3);
+        ctx->Draw(3, 0);
+        qvfr::lighting::AfterDraw(ctx.Get());
+        readback(o0, o1);
+        check(o0[0] >= 0.35f && o0[0] <= 0.55f,
+              "PSTonemap alternating 32x32 -> 16x16 cached bloom succeeds");
+
+        qvfr::lighting::ApplyPreset(qvfr::lighting::Preset::Natural, qvfr::WritableCfg().lighting);
+        qvfr::WritableCfg().lighting.toggleKey = 0;
     }
 
     qvfr::lighting::EndTask(hdrTok);

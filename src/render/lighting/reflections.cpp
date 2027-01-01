@@ -53,16 +53,37 @@ bool FilterPixelShader(const void* code, size_t len, float reflectionScale, std:
         return false;
     if (!HasReflectionCube(code, len)) return false;
 
-    const float from[4] = {1.6f, 1.6f, 1.6f, 0.0f};
     const float s = 1.6f * reflectionScale;
-    const float to[4] = {s, s, s, 0.0f};
-    const int n = dxbc::ReplaceImmediate4(code, len, from, to, out);
-    if (n <= 0) return false;
+    const struct {
+        float from[4];
+        float to[4];
+    } kPatterns[] = {
+        {{1.6f, 1.6f, 1.6f, 0.0f}, {s, s, s, 0.0f}},
+        {{0.0f, 1.6f, 1.6f, 1.6f}, {0.0f, s, s, s}},
+        {{1.6f, 1.6f, 1.6f, 1.6f}, {s, s, s, s}},
+    };
+
+    const void* curCode = code;
+    size_t curLen = len;
+    std::vector<uint8_t> bufA, bufB;
+    int totalMatches = 0;
+    for (const auto& pat : kPatterns) {
+        std::vector<uint8_t>& next = (curCode == bufA.data()) ? bufB : bufA;
+        next.clear();
+        const int n = dxbc::ReplaceImmediate4(curCode, curLen, pat.from, pat.to, next);
+        if (n > 0) {
+            totalMatches += n;
+            curCode = next.data();
+            curLen = next.size();
+        }
+    }
+    if (totalMatches <= 0) return false;
+    out.assign(static_cast<const uint8_t*>(curCode), static_cast<const uint8_t*>(curCode) + curLen);
 
     const unsigned count = g_patched.fetch_add(1, std::memory_order_relaxed) + 1;
     if (count == 1) {
         Log("Lighting reflections: calibrated cubemap scale 1.60x -> %.2fx (first shader %zu B, %d match(es))",
-            s, len, n);
+            s, len, totalMatches);
     }
     return true;
 }

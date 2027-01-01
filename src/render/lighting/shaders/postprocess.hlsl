@@ -47,6 +47,13 @@ float3 ApplyWhiteBalance(float3 c, float temp) {
     return max(c * gain, 0.0);
 }
 
+float3 LinearToSrgb(float3 c) {
+    c = saturate(c);
+    float3 lo = c * 12.92;
+    float3 hi = 1.055 * pow(max(c, 1e-6), 1.0 / 2.4) - 0.055;
+    return (c <= 0.0031308) ? lo : hi;
+}
+
 // Stock AMS2 per-channel Insomniac rational curve (exact match to post_c241e56c).
 float3 TonemapInsomniac(float3 hdr) {
     float3 lo = (cInsomniac0.x * hdr + cInsomniac0.z) / (cInsomniac0.y * hdr + cInsomniac0.w);
@@ -125,7 +132,7 @@ float3 TonemapGT7(float3 hdr) {
     float3 norm = hdr * (mappedPeak / max(peak, 1e-5));
     // Blend toward gentle highlight desaturation on very bright headlights.
     float desat = saturate((mappedPeak - 0.75) * 2.5);
-    return saturate(lerp(lerp(perCh, norm, 0.35), mappedPeak.xxx, desat * 0.45));
+    return LinearToSrgb(lerp(lerp(perCh, norm, 0.35), mappedPeak.xxx, desat * 0.45));
 }
 
 // Khronos PBR Neutral tone mapper (minimal hue shift, realistic car paint & tarmac).
@@ -138,14 +145,14 @@ float3 TonemapPbrNeutral(float3 color) {
     color -= offset;
 
     float peak = max(color.r, max(color.g, color.b));
-    if (peak < startCompression) return saturate(color);
+    if (peak < startCompression) return LinearToSrgb(color);
 
     const float d = 1.0 - startCompression;
     float newPeak = 1.0 - d * d / (peak + d - startCompression);
     color *= newPeak / max(peak, 1e-5);
 
     float g = 1.0 - 1.0 / (desaturation * (peak - newPeak) + 1.0);
-    return saturate(lerp(color, newPeak.xxx, g));
+    return LinearToSrgb(lerp(color, newPeak.xxx, g));
 }
 
 float4 PSTonemap(float4 pos : SV_Position, float4 v1 : TEXCOORD0) : SV_Target0 {
@@ -190,14 +197,19 @@ float4 PSTonemap(float4 pos : SV_Position, float4 v1 : TEXCOORD0) : SV_Target0 {
 }
 
 // Bounded, smoothed temporal auto-exposure adaptation (replaces post_99e15423).
-float4 PSAdapt(float4 pos : SV_Position, float4 v1 : TEXCOORD0) : SV_Target0 {
+float4 PSAdapt() : SV_Target0 {
     float minL = lExposure.x;
     float maxL = max(lExposure.y, minL + 0.1);
-    float prev = clamp(tSceneOrPrev.Sample(sLin, float2(0.5, 0.5)).x, minL, maxL);
-    float cur  = clamp(tBloomOrSrc.Sample(sLin, float2(0.5, 0.5)).x, minL, maxL);
+    float2 prev = tSceneOrPrev.Sample(sLin, float2(0.5, 0.5)).xy;
+    float2 cur  = tBloomOrSrc.Sample(sLin, float2(0.5, 0.5)).xy;
+    prev.x = clamp(prev.x, minL, maxL);
+    cur.x  = clamp(cur.x,  minL, maxL);
+    prev.y = clamp(prev.y, -99999.0, 99999.0);
+    cur.y  = clamp(cur.y,  -99999.0, 99999.0);
     float k = saturate(cb0_25.y * lExposure.z);
-    float outL = clamp(lerp(prev, cur, k), minL, maxL);
-    return float4(outL, 0.0, 0.0, 1.0);
+    float2 outL = lerp(prev, cur, k);
+    outL.x = clamp(outL.x, minL, maxL);
+    return float4(outL.x, outL.y, 0.0, 1.0);
 }
 
 // Built-in Karis-weighted 5-tap thresholded bloom downsample (suppresses single-pixel headlight fireflies).

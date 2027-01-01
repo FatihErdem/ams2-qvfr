@@ -13,6 +13,7 @@
 #include "common.h"
 #include "constant_reads.h"
 #include "dxbc.h"
+#include "mvr_pass.h"
 #include "tokens.h"
 
 namespace qvfr::lighting::deferred {
@@ -78,7 +79,31 @@ uint32_t FloatToBits(float f) {
     return u;
 }
 
-// Checks whether a SHEX/SHDR bytecode contains the ambient dielectric Fresnel instruction `mad r?, r?, l(0.94), l(0.06)`.
+// Matches `mad dst, src0, l(0.94), l(0.06)` for any valid src0 operand (temp, cbuffer, etc.) using OperandParser.
+bool MatchAmbientFresnelMad(const uint32_t* ins, uint32_t len, dxbc::tokens::Operand ops[4], size_t& src0End) {
+    using namespace dxbc::tokens;
+    if (Opcode(ins[0]) != kOpMad || (ins[0] & 0x80000000u) || len < 5) return false;
+    OperandParser p;
+    size_t k = 1;
+    int count = 0;
+    while (k < len && count < 4) {
+        Operand o;
+        o.at = k;
+        o.len = p.Parse(ins, k, len - k, &o);
+        if (p.error) return false;
+        ops[count++] = o;
+        k += o.len;
+    }
+    if (k != len || count != 4 || ops[0].len != 2) return false;
+    if (ops[2].len != 2 || ins[ops[2].at] != kSrcImm1) return false;
+    if (ops[3].len != 2 || ins[ops[3].at] != kSrcImm1) return false;
+    if (std::fabs(BitsToFloat(ins[ops[2].at + 1]) - 0.94f) >= 1e-4f) return false;
+    if (std::fabs(BitsToFloat(ins[ops[3].at + 1]) - 0.06f) >= 1e-4f) return false;
+    src0End = ops[1].at + ops[1].len;
+    return true;
+}
+
+// Checks whether a SHEX/SHDR bytecode contains the ambient dielectric Fresnel instruction `mad r?, src0, l(0.94), l(0.06)`.
 bool HasAmbientFresnelPattern(const void* code, size_t len) {
     std::vector<dxbc::Chunk> chunks;
     if (!dxbc::Parse(code, len, chunks, nullptr)) return false;
@@ -91,12 +116,9 @@ bool HasAmbientFresnelPattern(const void* code, size_t len) {
     for (size_t i = 2; i < nTok;) {
         const uint32_t ilen = InstrLength(in + i, nTok - i);
         if (!ilen || i + ilen > nTok) return false;
-        if (Opcode(in[i]) == kOpMad && ilen == 9 && in[i + 5] == kSrcImm1 && in[i + 7] == kSrcImm1) {
-            if (std::fabs(BitsToFloat(in[i + 6]) - 0.94f) < 1e-4f &&
-                std::fabs(BitsToFloat(in[i + 8]) - 0.06f) < 1e-4f) {
-                return true;
-            }
-        }
+        Operand ops[4];
+        size_t src0End = 0;
+        if (MatchAmbientFresnelMad(in + i, ilen, ops, src0End)) return true;
         i += ilen;
     }
     return false;
@@ -217,7 +239,7 @@ ID3D11PixelShader* BuildLocalTwin(ID3D11Device* dev, LightPs& info, int idx) {
             out.insert(out.end(), {kOpMov | (5u << 24), Dst(kOperandTemp, 1u), rT, kSrcImm1, kFloatOne});
         }
 
-        if (!IsDeclaration(op) && len >= 3) {
+        if (!IsDeclaration(op) && !(in[i] & 0x80000000u) && len >= 3) {
             const uint32_t dTok = in[i + 1], dIdx = in[i + 2];
             const uint32_t dType = (dTok >> 12) & 0xFF;
             const uint32_t dMask = (dTok >> 4) & 0xF;
@@ -311,7 +333,7 @@ ID3D11PixelShader* BuildLocalTwin(ID3D11Device* dev, LightPs& info, int idx) {
         i += len;
     }
 
-    if ((withCockpit && (!depthCaptured || outputsScaled == 0)) && (!withSpec || !specPatched)) {
+    if ((withCockpit && (!depthCaptured || outputsScaled == 0)) || (withSpec && specPatched == 0)) {
         info.twinFailed[idx] = true;
         return nullptr;
     }
@@ -412,24 +434,28 @@ ID3D11PixelShader* BuildAmbientTwin(ID3D11Device* dev, LightPs& info) {
             continue;
         }
 
-        // Replace `mad rD.c, rS.c, l(0.94), l(0.06)` with dynamic `(1 - F0) * rS.c + F0` from cb8[3].z.
-        if (op == kOpMad && len == 9 && in[i + 5] == kSrcImm1 && in[i + 7] == kSrcImm1 &&
-            std::fabs(BitsToFloat(in[i + 6]) - 0.94f) < 1e-4f &&
-            std::fabs(BitsToFloat(in[i + 8]) - 0.06f) < 1e-4f) {
+        // Replace `mad rD.c, src0, l(0.94), l(0.06)` with dynamic `(1 - F0) * src0 + F0` from cb8[3].z.
+        Operand fOps[4];
+        size_t src0End = 0;
+        if (MatchAmbientFresnelMad(in.data() + i, len, fOps, src0End)) {
             // add rT.x, l(1.0), -cb8[3].z
             out.insert(out.end(), {kOpAdd | (9u << 24), Dst(kOperandTemp, 1u), rT,
                                    kSrcImm1, kFloatOne, kSrcCbZ | 0x80000000u, 0x41u, kLightingCbSlot, 3u});
-            // mad rD.c, rS.c, rT.x, cb8[3].z
-            out.insert(out.end(), {kOpMad | (in[i] & kSat) | (10u << 24), in[i + 1], in[i + 2],
-                                   in[i + 3], in[i + 4], Select1(kOperandTemp, 0u), rT,
-                                   kSrcCbZ, kLightingCbSlot, 3u});
+            // mad rD.c, src0, rT.x, cb8[3].z
+            const uint32_t madLen = static_cast<uint32_t>(1u + fOps[0].len + fOps[1].len + 2u + 3u);
+            out.push_back(kOpMad | (in[i] & kSat) | (madLen << 24));
+            out.insert(out.end(), in.begin() + (ptrdiff_t)(i + fOps[0].at),
+                       in.begin() + (ptrdiff_t)(i + fOps[0].at + fOps[0].len));
+            out.insert(out.end(), in.begin() + (ptrdiff_t)(i + fOps[1].at),
+                       in.begin() + (ptrdiff_t)(i + src0End));
+            out.insert(out.end(), {Select1(kOperandTemp, 0u), rT, kSrcCbZ, kLightingCbSlot, 3u});
             ++f0Patched;
             i += len;
             continue;
         }
 
         // Scale o0.xyz / o1.xyz by cb8[3].wwww (ambientScale).
-        if (!IsDeclaration(op) && len >= 3) {
+        if (!IsDeclaration(op) && !(in[i] & 0x80000000u) && len >= 3) {
             const uint32_t dTok = in[i + 1], dIdx = in[i + 2];
             const uint32_t dType = (dTok >> 12) & 0xFF;
             const uint32_t dMask = (dTok >> 4) & 0xF;
@@ -578,11 +604,14 @@ DrawAction BeforeDraw(ID3D11DeviceContext* c, ID3D11PixelShader* ps, ID3D11Buffe
         }
         const LightingCbData cb = BuildCbData(s, false, false);
         c->UpdateSubresource(cb8, 0, nullptr, &cb, 0, 0);
-        c->PSGetConstantBuffers(8, 1, &g_origCb8);
-        c->PSSetConstantBuffers(8, 1, &cb8);
-        g_restoreCb8 = true;
-        g_origPs = ps;
-        c->PSSetShader(twin, nullptr, 0);
+        {
+            mvrpass::OwnCalls ownMvr;
+            c->PSGetConstantBuffers(8, 1, &g_origCb8);
+            c->PSSetConstantBuffers(8, 1, &cb8);
+            g_restoreCb8 = true;
+            g_origPs = ps;
+            c->PSSetShader(twin, nullptr, 0);
+        }
         g_restorePs = true;
         return DrawAction::Swapped;
     }
@@ -615,6 +644,7 @@ DrawAction BeforeDraw(ID3D11DeviceContext* c, ID3D11PixelShader* ps, ID3D11Buffe
     if (wantSpec && twin != info->twin[1].Get() && cb8) {
         const LightingCbData cb = BuildCbData(s, false, false);
         c->UpdateSubresource(cb8, 0, nullptr, &cb, 0, 0);
+        mvrpass::OwnCalls ownMvr;
         c->PSGetConstantBuffers(8, 1, &g_origCb8);
         c->PSSetConstantBuffers(8, 1, &cb8);
         g_restoreCb8 = true;
@@ -628,12 +658,16 @@ DrawAction BeforeDraw(ID3D11DeviceContext* c, ID3D11PixelShader* ps, ID3D11Buffe
         Log("Lighting deferred: cockpit_light_fix active on %s", info->sum);
     }
     g_origPs = ps;
-    c->PSSetShader(twin, nullptr, 0);
+    {
+        mvrpass::OwnCalls ownMvr;
+        c->PSSetShader(twin, nullptr, 0);
+    }
     g_restorePs = true;
     return DrawAction::Swapped;
 }
 
 void AfterDraw(ID3D11DeviceContext* c) {
+    mvrpass::OwnCalls ownMvr;
     if (g_restorePs) {
         g_restorePs = false;
         c->PSSetShader(g_origPs.Get(), nullptr, 0);

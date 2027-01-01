@@ -11,12 +11,15 @@
 #include <string>
 #include <unordered_map>
 
+#include "clones.h"
 #include "common.h"
 #include "lighting_adapt_ps.h"
 #include "lighting_bloom_down_ps.h"
 #include "lighting_bloom_up_ps.h"
 #include "lighting_full_vs.h"
 #include "lighting_tonemap_ps.h"
+#include "mvr_pass.h"
+#include "sun_fx.h"
 
 namespace qvfr::lighting::postprocess {
 
@@ -51,7 +54,9 @@ struct BloomScratch {
     ComPtr<ID3D11RenderTargetView> downRtv, upRtv;
     ComPtr<ID3D11ShaderResourceView> downSrv, upSrv;
 };
-BloomScratch g_bloom;
+constexpr int kBloomCacheSlots = 4;
+BloomScratch g_bloom[kBloomCacheSlots];
+int g_bloomNext = 0;
 
 // Per-frame game bloom detection.
 bool g_gameBloomThisFrame = false;
@@ -87,7 +92,8 @@ bool EnsurePipeline(ID3D11Device* dev) {
         return true;
     if (g_p.dev != dev) {
         g_p = Pipeline{};
-        g_bloom = BloomScratch{};
+        for (auto& b : g_bloom) b = BloomScratch{};
+        g_bloomNext = 0;
         g_p.dev = dev;
         g_lastWriteTime = FILETIME{};
         g_hasCustomFile = false;
@@ -172,13 +178,28 @@ void PollShaderHotReload(ID3D11DeviceContext* imm, const Settings& s) {
     }
 }
 
-bool EnsureBloomScratch(ID3D11Device* dev, UINT fullW, UINT fullH) {
+BloomScratch* EnsureBloomScratch(ID3D11Device* dev, UINT fullW, UINT fullH) {
     const UINT w = (std::max)(fullW / 4u, 16u);
     const UINT h = (std::max)(fullH / 4u, 16u);
     const DXGI_FORMAT fmt = DXGI_FORMAT_R11G11B10_FLOAT;
-    if (g_bloom.downTex && g_bloom.w == w && g_bloom.h == h && g_bloom.fmt == fmt) return true;
+    for (auto& slot : g_bloom) {
+        if (slot.downTex && slot.w == w && slot.h == h && slot.fmt == fmt) return &slot;
+    }
 
-    g_bloom = BloomScratch{};
+    int target = -1;
+    for (int i = 0; i < kBloomCacheSlots; ++i) {
+        if (!g_bloom[i].downTex) {
+            target = i;
+            break;
+        }
+    }
+    if (target < 0) {
+        target = g_bloomNext;
+        g_bloomNext = (g_bloomNext + 1) % kBloomCacheSlots;
+    }
+
+    BloomScratch& b = g_bloom[target];
+    b = BloomScratch{};
     D3D11_TEXTURE2D_DESC td{};
     td.Width = w;
     td.Height = h;
@@ -189,19 +210,19 @@ bool EnsureBloomScratch(ID3D11Device* dev, UINT fullW, UINT fullH) {
     td.Usage = D3D11_USAGE_DEFAULT;
     td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
 
-    if (FAILED(dev->CreateTexture2D(&td, nullptr, &g_bloom.downTex)) ||
-        FAILED(dev->CreateTexture2D(&td, nullptr, &g_bloom.upTex)) ||
-        FAILED(dev->CreateRenderTargetView(g_bloom.downTex.Get(), nullptr, &g_bloom.downRtv)) ||
-        FAILED(dev->CreateRenderTargetView(g_bloom.upTex.Get(), nullptr, &g_bloom.upRtv)) ||
-        FAILED(dev->CreateShaderResourceView(g_bloom.downTex.Get(), nullptr, &g_bloom.downSrv)) ||
-        FAILED(dev->CreateShaderResourceView(g_bloom.upTex.Get(), nullptr, &g_bloom.upSrv))) {
-        g_bloom = BloomScratch{};
-        return false;
+    if (FAILED(dev->CreateTexture2D(&td, nullptr, &b.downTex)) ||
+        FAILED(dev->CreateTexture2D(&td, nullptr, &b.upTex)) ||
+        FAILED(dev->CreateRenderTargetView(b.downTex.Get(), nullptr, &b.downRtv)) ||
+        FAILED(dev->CreateRenderTargetView(b.upTex.Get(), nullptr, &b.upRtv)) ||
+        FAILED(dev->CreateShaderResourceView(b.downTex.Get(), nullptr, &b.downSrv)) ||
+        FAILED(dev->CreateShaderResourceView(b.upTex.Get(), nullptr, &b.upSrv))) {
+        b = BloomScratch{};
+        return nullptr;
     }
-    g_bloom.w = w;
-    g_bloom.h = h;
-    g_bloom.fmt = fmt;
-    return true;
+    b.w = w;
+    b.h = h;
+    b.fmt = fmt;
+    return &b;
 }
 
 // Runs quarter-res Karis downsample -> 9-tap tent blur from HDRSceneInput_tex (t1), restoring all D3D11 state.
@@ -216,10 +237,16 @@ ID3D11ShaderResourceView* RunBuiltinBloom(ID3D11DeviceContext* c, ID3D11Buffer* 
     if (!sceneRes || FAILED(sceneRes.As(&sceneTex))) return nullptr;
     D3D11_TEXTURE2D_DESC sd{};
     sceneTex->GetDesc(&sd);
+    if (sd.SampleDesc.Count != 1) return nullptr;
 
     ComPtr<ID3D11Device> dev;
     c->GetDevice(&dev);
-    if (!dev || !EnsureBloomScratch(dev.Get(), sd.Width, sd.Height)) return nullptr;
+    BloomScratch* scratch = dev ? EnsureBloomScratch(dev.Get(), sd.Width, sd.Height) : nullptr;
+    if (!scratch) return nullptr;
+
+    // Isolate all internal D3D11 calls from clones/MVR/sun_fx/windscreen/lighting hooks.
+    clones::RawScope rawClones;
+    mvrpass::OwnCalls ownMvr;
 
     // Save pipeline state touched by the 2-pass bloom.
     ID3D11RenderTargetView* savedRtv[4] = {};
@@ -229,8 +256,14 @@ ID3D11ShaderResourceView* RunBuiltinBloom(ID3D11DeviceContext* c, ID3D11Buffer* 
     D3D11_VIEWPORT savedVp{};
     c->RSGetViewports(&numVp, &savedVp);
     ComPtr<ID3D11VertexShader> savedVs;
+    ComPtr<ID3D11HullShader> savedHs;
+    ComPtr<ID3D11DomainShader> savedDs;
+    ComPtr<ID3D11GeometryShader> savedGs;
     ComPtr<ID3D11PixelShader> savedPs;
     c->VSGetShader(&savedVs, nullptr, nullptr);
+    c->HSGetShader(&savedHs, nullptr, nullptr);
+    c->DSGetShader(&savedDs, nullptr, nullptr);
+    c->GSGetShader(&savedGs, nullptr, nullptr);
     c->PSGetShader(&savedPs, nullptr, nullptr);
     D3D11_PRIMITIVE_TOPOLOGY savedTopo = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
     c->IAGetPrimitiveTopology(&savedTopo);
@@ -256,7 +289,7 @@ ID3D11ShaderResourceView* RunBuiltinBloom(ID3D11DeviceContext* c, ID3D11Buffer* 
     ID3D11ShaderResourceView* nullSrv = nullptr;
     c->PSSetShaderResources(0, 1, &nullSrv);
 
-    D3D11_VIEWPORT vp{0.0f, 0.0f, static_cast<float>(g_bloom.w), static_cast<float>(g_bloom.h), 0.0f, 1.0f};
+    D3D11_VIEWPORT vp{0.0f, 0.0f, static_cast<float>(scratch->w), static_cast<float>(scratch->h), 0.0f, 1.0f};
     c->RSSetViewports(1, &vp);
     c->RSSetState(g_p.noCull.Get());
     c->OMSetBlendState(g_p.opaqueBlend.Get(), nullptr, 0xFFFFFFFFu);
@@ -264,26 +297,31 @@ ID3D11ShaderResourceView* RunBuiltinBloom(ID3D11DeviceContext* c, ID3D11Buffer* 
     c->IASetInputLayout(nullptr);
     c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     c->VSSetShader(g_p.fullVs.Get(), nullptr, 0);
+    c->HSSetShader(nullptr, nullptr, 0);
+    c->DSSetShader(nullptr, nullptr, 0);
+    c->GSSetShader(nullptr, nullptr, 0);
     ID3D11SamplerState* lin = g_p.linClamp.Get();
     c->PSSetSamplers(0, 1, &lin);
     c->PSSetConstantBuffers(8, 1, &cb8);
 
     // Pass 1: Karis thresholded downsample HDRScene -> downTex.
-    ID3D11RenderTargetView* rtv = g_bloom.downRtv.Get();
+    ID3D11RenderTargetView* rtv = scratch->downRtv.Get();
     c->OMSetRenderTargets(1, &rtv, nullptr);
     ID3D11ShaderResourceView* src = sceneSrv.Get();
     c->PSSetShaderResources(0, 1, &src);
     c->PSSetShader(g_p.bloomDownPs.Get(), nullptr, 0);
-    c->Draw(3, 0);
+    mvrpass::OneViewNow(c);
+    sunfx::DrawRaw(c, 3, 0);
 
     // Pass 2: 9-tap tent blur downTex -> upTex.
     c->PSSetShaderResources(0, 1, &nullSrv);
-    rtv = g_bloom.upRtv.Get();
+    rtv = scratch->upRtv.Get();
     c->OMSetRenderTargets(1, &rtv, nullptr);
-    src = g_bloom.downSrv.Get();
+    src = scratch->downSrv.Get();
     c->PSSetShaderResources(0, 1, &src);
     c->PSSetShader(g_p.bloomUpPs.Get(), nullptr, 0);
-    c->Draw(3, 0);
+    mvrpass::OneViewNow(c);
+    sunfx::DrawRaw(c, 3, 0);
 
     // Restore original pipeline state completely.
     c->PSSetShaderResources(0, 1, &nullSrv);
@@ -299,6 +337,9 @@ ID3D11ShaderResourceView* RunBuiltinBloom(ID3D11DeviceContext* c, ID3D11Buffer* 
     c->IASetInputLayout(savedLayout.Get());
     c->IASetPrimitiveTopology(savedTopo);
     c->VSSetShader(savedVs.Get(), nullptr, 0);
+    c->HSSetShader(savedHs.Get(), nullptr, 0);
+    c->DSSetShader(savedDs.Get(), nullptr, 0);
+    c->GSSetShader(savedGs.Get(), nullptr, 0);
     c->PSSetShader(savedPs.Get(), nullptr, 0);
     ID3D11ShaderResourceView* sT0 = savedT0.Get();
     c->PSSetShaderResources(0, 1, &sT0);
@@ -307,7 +348,7 @@ ID3D11ShaderResourceView* RunBuiltinBloom(ID3D11DeviceContext* c, ID3D11Buffer* 
     ID3D11Buffer* sCb8 = savedCb8.Get();
     c->PSSetConstantBuffers(8, 1, &sCb8);
 
-    return g_bloom.upSrv.Get();
+    return scratch->upSrv.Get();
 }
 
 }  // namespace
@@ -330,34 +371,89 @@ void OnPixelShaderMade(ID3D11PixelShader* ps, const void* code, size_t len) {
     if (FAILED(ref->GetDesc(&sd))) return;
 
     bool hasHdrScene = false, hasLumIn = false, hasLumConv = false;
+    bool hasBloomTex = false, hasLutTex = false;
+    UINT hdrSlot = UINT_MAX, lumInSlot = UINT_MAX, lumConvSlot = UINT_MAX;
+    UINT bloomSlot = UINT_MAX, lutSlot = UINT_MAX;
+    D3D_SRV_DIMENSION lutDim = D3D_SRV_DIMENSION_UNKNOWN;
+    std::unordered_map<std::string, UINT> cbSlots;
+
     bool hasInsomniac0 = false, hasConvFactor = false, hasBloomThr = false;
+    bool hasColourCube = false;
+    UINT insomniacSlot = UINT_MAX, insomniacOff = UINT_MAX;
+    UINT convSlot = UINT_MAX, convOff = UINT_MAX;
+    UINT colourCubeSlot = UINT_MAX, colourCubeOff = UINT_MAX;
+
     for (UINT i = 0; i < sd.BoundResources; ++i) {
         D3D11_SHADER_INPUT_BIND_DESC b{};
         if (FAILED(ref->GetResourceBindingDesc(i, &b)) || !b.Name) continue;
-        if (b.Type == D3D_SIT_TEXTURE) {
-            if (strcmp(b.Name, "HDRSceneInput_tex") == 0) hasHdrScene = true;
-            if (strcmp(b.Name, "luminanceInput_tex") == 0) hasLumIn = true;
-            if (strcmp(b.Name, "luminanceConvergence_tex") == 0) hasLumConv = true;
+        if (b.Type == D3D_SIT_CBUFFER) {
+            cbSlots[b.Name] = b.BindPoint;
+        } else if (b.Type == D3D_SIT_TEXTURE) {
+            if (strcmp(b.Name, "HDRSceneInput_tex") == 0) { hasHdrScene = true; hdrSlot = b.BindPoint; }
+            if (strcmp(b.Name, "bloomInput0_tex") == 0) { hasBloomTex = true; bloomSlot = b.BindPoint; }
+            if (strcmp(b.Name, "postProcessingInput_tex") == 0) {
+                hasLutTex = true;
+                lutSlot = b.BindPoint;
+                lutDim = b.Dimension;
+            }
+            if (strcmp(b.Name, "luminanceInput_tex") == 0) { hasLumIn = true; lumInSlot = b.BindPoint; }
+            if (strcmp(b.Name, "luminanceConvergence_tex") == 0) { hasLumConv = true; lumConvSlot = b.BindPoint; }
         }
     }
     for (UINT i = 0; i < sd.ConstantBuffers; ++i) {
         ID3D11ShaderReflectionConstantBuffer* cb = ref->GetConstantBufferByIndex(i);
         D3D11_SHADER_BUFFER_DESC bd{};
         if (!cb || FAILED(cb->GetDesc(&bd))) continue;
+        const UINT slot = bd.Name && cbSlots.count(bd.Name) ? cbSlots[bd.Name] : UINT_MAX;
         for (UINT v = 0; v < bd.Variables; ++v) {
             ID3D11ShaderReflectionVariable* var = cb->GetVariableByIndex(v);
             D3D11_SHADER_VARIABLE_DESC vd{};
             if (!var || FAILED(var->GetDesc(&vd)) || !vd.Name || !(vd.uFlags & D3D_SVF_USED)) continue;
-            if (strcmp(vd.Name, "cInsomniac0") == 0) hasInsomniac0 = true;
-            if (strcmp(vd.Name, "convergenceFactor") == 0) hasConvFactor = true;
+            if (strcmp(vd.Name, "cInsomniac0") == 0) {
+                hasInsomniac0 = true;
+                insomniacSlot = slot;
+                insomniacOff = vd.StartOffset;
+            }
+            if (strcmp(vd.Name, "colourCubeIntensity") == 0) {
+                hasColourCube = true;
+                colourCubeSlot = slot;
+                colourCubeOff = vd.StartOffset;
+            }
+            if (strcmp(vd.Name, "convergenceFactor") == 0) {
+                hasConvFactor = true;
+                convSlot = slot;
+                convOff = vd.StartOffset;
+            }
             if (strcmp(vd.Name, "bloomLowerThreshold") == 0) hasBloomThr = true;
         }
     }
 
     ShaderRole role = ShaderRole::None;
-    if (hasHdrScene && hasInsomniac0) role = ShaderRole::Tonemap;
-    else if (hasLumIn && hasLumConv && hasConvFactor) role = ShaderRole::Adapt;
-    else if (hasBloomThr) role = ShaderRole::GameBloom;
+    if (hasHdrScene && hasInsomniac0) {
+        const bool slotsOk = hdrSlot == 1u && (!hasBloomTex || bloomSlot == 0u) &&
+                             (!hasLutTex || (lutSlot == 2u && lutDim == D3D_SRV_DIMENSION_TEXTURE3D)) &&
+                             insomniacSlot == 0u && insomniacOff == 64u &&
+                             (!hasColourCube || (colourCubeSlot == 0u && colourCubeOff == 132u));
+        if (slotsOk) {
+            role = ShaderRole::Tonemap;
+        } else {
+            Log("Lighting postprocess: WARNING: Tonemap PS %p layout mismatch (hdr=t%u bloom=t%u lut=t%u dim=%d "
+                "cInsomniac0=cb%u+%u colourCube=cb%u+%u); leaving stock",
+                ps, hdrSlot, bloomSlot, lutSlot, (int)lutDim, insomniacSlot, insomniacOff,
+                colourCubeSlot, colourCubeOff);
+        }
+    } else if (hasLumIn && hasLumConv && hasConvFactor) {
+        const bool slotsOk = lumInSlot == 0u && lumConvSlot == 1u && convSlot == 0u && convOff == 404u;
+        if (slotsOk) {
+            role = ShaderRole::Adapt;
+        } else {
+            Log("Lighting postprocess: WARNING: Adapt PS %p layout mismatch (lumIn=t%u lumConv=t%u "
+                "convergenceFactor=cb%u+%u); leaving stock",
+                ps, lumInSlot, lumConvSlot, convSlot, convOff);
+        }
+    } else if (hasBloomThr) {
+        role = ShaderRole::GameBloom;
+    }
 
     if (role != ShaderRole::None) {
         std::lock_guard lock(g_m);
@@ -408,11 +504,15 @@ bool BeforeDraw(ID3D11DeviceContext* c, ID3D11PixelShader* ps, ID3D11Buffer* cb8
     const LightingCbData cb = BuildCbData(s, bloomSrv != nullptr, bloomOff);
     c->UpdateSubresource(cb8, 0, nullptr, &cb, 0, 0);
 
-    c->PSGetConstantBuffers(8, 1, &g_origCb8);
-    c->PSSetConstantBuffers(8, 1, &cb8);
+    {
+        mvrpass::OwnCalls ownMvr;
+        c->PSGetConstantBuffers(8, 1, &g_origCb8);
+        c->PSSetConstantBuffers(8, 1, &cb8);
+    }
     g_restoreCb8 = true;
 
     if (bloomSrv) {
+        clones::RawScope rawClones;
         c->PSGetShaderResources(0, 1, &g_origT0);
         c->PSSetShaderResources(0, 1, &bloomSrv);
         g_restoreT0 = true;
@@ -433,7 +533,10 @@ bool BeforeDraw(ID3D11DeviceContext* c, ID3D11PixelShader* ps, ID3D11Buffer* cb8
     }
 
     g_origPs = ps;
-    c->PSSetShader(replacement, nullptr, 0);
+    {
+        mvrpass::OwnCalls ownMvr;
+        c->PSSetShader(replacement, nullptr, 0);
+    }
     g_restorePs = true;
     return true;
 }
@@ -441,17 +544,20 @@ bool BeforeDraw(ID3D11DeviceContext* c, ID3D11PixelShader* ps, ID3D11Buffer* cb8
 void AfterDraw(ID3D11DeviceContext* c) {
     if (g_restorePs) {
         g_restorePs = false;
+        mvrpass::OwnCalls ownMvr;
         c->PSSetShader(g_origPs.Get(), nullptr, 0);
         g_origPs.Reset();
     }
     if (g_restoreT0) {
         g_restoreT0 = false;
+        clones::RawScope rawClones;
         ID3D11ShaderResourceView* v = g_origT0.Get();
         c->PSSetShaderResources(0, 1, &v);
         g_origT0.Reset();
     }
     if (g_restoreCb8) {
         g_restoreCb8 = false;
+        mvrpass::OwnCalls ownMvr;
         ID3D11Buffer* b = g_origCb8.Get();
         c->PSSetConstantBuffers(8, 1, &b);
         g_origCb8.Reset();
@@ -470,7 +576,8 @@ void Shutdown() {
     g_lastReloadCheckMs = -10000.0;
     g_lastWriteTime = FILETIME{};
     g_hasCustomFile = false;
-    g_bloom = BloomScratch{};
+    for (auto& b : g_bloom) b = BloomScratch{};
+    g_bloomNext = 0;
     g_p = Pipeline{};
     std::lock_guard lock(g_m);
     g_roles.clear();

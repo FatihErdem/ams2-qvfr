@@ -37,8 +37,8 @@ struct Settings {
     // Post-process (CHDRProcessing: tonemap, color, exposure, bloom)
     Tonemapper tonemapper = Tonemapper::AgX;
     float exposure = 1.0f;          // Linear exposure multiplier
-    float exposureMin = -2.5f;      // Min log2 luminance clamp for auto-exposure
-    float exposureMax = 4.5f;       // Max log2 luminance clamp for auto-exposure
+    float exposureMin = -3.5f;      // Min natural-log luminance ln(L) clamp (matches AMS2 post_6a8b3e89)
+    float exposureMax = 3.5f;       // Max natural-log luminance ln(L) clamp (matches AMS2 post_6a8b3e89)
     float adaptationSpeed = 0.6f;   // Multiplier on AMS2 convergenceFactor
     float contrast = 1.02f;         // Mid-grey contrast
     float saturation = 0.96f;       // Rec.709 luma-preserving saturation
@@ -99,8 +99,8 @@ inline void ApplyPreset(Preset p, Settings& s) {
             s.enabled = true;
             s.tonemapper = Tonemapper::AgX;
             s.exposure = 1.0f;
-            s.exposureMin = -2.5f;
-            s.exposureMax = 4.5f;
+            s.exposureMin = -3.5f;
+            s.exposureMax = 3.5f;
             s.adaptationSpeed = 0.6f;
             s.contrast = 1.02f;
             s.saturation = 0.96f;
@@ -119,8 +119,8 @@ inline void ApplyPreset(Preset p, Settings& s) {
             s.enabled = true;
             s.tonemapper = Tonemapper::GT7;
             s.exposure = 1.0f;
-            s.exposureMin = -2.2f;
-            s.exposureMax = 4.2f;
+            s.exposureMin = -3.0f;
+            s.exposureMax = 3.5f;
             s.adaptationSpeed = 0.5f;
             s.contrast = 1.08f;
             s.saturation = 0.90f;
@@ -139,8 +139,8 @@ inline void ApplyPreset(Preset p, Settings& s) {
             s.enabled = true;
             s.tonemapper = Tonemapper::AgX;
             s.exposure = 1.05f;
-            s.exposureMin = -3.2f;
-            s.exposureMax = 3.5f;
+            s.exposureMin = -4.2f;
+            s.exposureMax = 3.0f;
             s.adaptationSpeed = 0.45f;
             s.contrast = 1.04f;
             s.saturation = 0.94f;
