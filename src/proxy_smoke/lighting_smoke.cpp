@@ -70,6 +70,7 @@ PSOut main(float4 pos : SV_Position, float4 v1 : TEXCOORD0, float4 v2 : TEXCOORD
 
 const char* kShadowedPsSrc = R"(
 cbuffer LightCb : register(b0) {
+    float4 pad0[4];
     float4 lightViewPos;
     float4 lightColour;
     float4 cShadowMatrix[4];

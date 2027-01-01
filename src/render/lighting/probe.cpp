@@ -443,7 +443,12 @@ bool TryResolve(bool wait) {
     if (!g_cap.pending || !g_cap.ctx || !g_cap.disjoint) return false;
     const UINT flags = wait ? 0u : D3D11_ASYNC_GETDATA_DONOTFLUSH;
     D3D11_QUERY_DATA_TIMESTAMP_DISJOINT dj{};
-    HRESULT hr = g_cap.ctx->GetData(g_cap.disjoint.Get(), &dj, sizeof(dj), flags);
+    HRESULT hr = S_FALSE;
+    for (int tries = 0; tries < (wait ? 1000 : 1); ++tries) {
+        hr = g_cap.ctx->GetData(g_cap.disjoint.Get(), &dj, sizeof(dj), flags);
+        if (hr != S_FALSE) break;
+        Sleep(1);
+    }
     if (hr == S_FALSE) return false;
 
     bool haveTiming = (hr == S_OK && !dj.Disjoint && dj.Frequency > 0);
@@ -452,7 +457,12 @@ bool TryResolve(bool wait) {
     if (haveTiming) {
         ts.resize(g_cap.used, 0);
         for (uint32_t i = 0; i < g_cap.used; ++i) {
-            const HRESULT r = g_cap.ctx->GetData(g_cap.timestamps[i].Get(), &ts[i], sizeof(ts[i]), flags);
+            HRESULT r = S_FALSE;
+            for (int tries = 0; tries < (wait ? 1000 : 1); ++tries) {
+                r = g_cap.ctx->GetData(g_cap.timestamps[i].Get(), &ts[i], sizeof(ts[i]), flags);
+                if (r != S_FALSE) break;
+                Sleep(1);
+            }
             if (r == S_FALSE) return false;
             if (r != S_OK) {
                 haveTiming = false;
